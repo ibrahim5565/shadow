@@ -608,10 +608,15 @@ class TelegramBot:
         )
 
     def _cmd_start_bot(self, args):
-        if self.on_resume:
-            self.on_resume()
+        resumed = self.on_resume() if self.on_resume else False
+        if resumed is not True:
+            self.send(
+                "⛔ Resume was not confirmed. A persisted risk lock or missing handler "
+                "may be blocking it. Check /status. MT5 order execution remains HARD-DISABLED."
+            )
+            return
         self.send(
-            "▶️ Aegis-Gold strategy loop resumed. "
+            "▶️ Aegis-Gold strategy loop unpaused. "
             "MT5 order execution remains HARD-DISABLED; no new orders can be sent."
         )
 
