@@ -140,8 +140,10 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
     import numpy as np
     
     # 1. Reconstruct model probabilities/directions
-    lstm_dir, lstm_prob = 0, 0.5
-    trans_dir, trans_prob = 0, 0.5
+    # Missing/unvalidated model outputs remain unavailable, never copied from the
+    # pattern decision and mislabeled as independent model predictions.
+    lstm_dir, lstm_prob = None, None
+    trans_dir, trans_prob = None, None
     
     try:
         from brain.brain import _decide_impl
@@ -172,40 +174,14 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
                 lstm_prob = float(lstm_probs[lstm_idx])
     except Exception as e:
         logger.debug(f"Failed to extract LSTM/Transformer from PyTorch brain: {e}")
-        # Default to decision values
-        dir_val = 1 if decision.direction == "BUY" else (-1 if decision.direction == "SELL" else 0)
-        lstm_dir, lstm_prob = dir_val, float(decision.confidence) / 100.0
-        trans_dir, trans_prob = dir_val, float(decision.confidence) / 100.0
+        # Keep model outputs unavailable when the independent model pass fails.
 
-    # RL agent pass
-    rl_action, rl_conf = "wait", 0
-    try:
-        from brain.brain import get_rl_agent
-        rl_agent = get_rl_agent()
-        if rl_agent:
-            # Construct features vector
-            cl = [c["close"] for c in candles_m5] if isinstance(candles_m5[-1], dict) else [c[4] for c in candles_m5]
-            highs = [c["high"] for c in candles_m5] if isinstance(candles_m5[-1], dict) else [c[2] for c in candles_m5]
-            lows = [c["low"] for c in candles_m5] if isinstance(candles_m5[-1], dict) else [c[3] for c in candles_m5]
-            from brain.indicators import ATR
-            atrs = ATR(highs, lows, cl, 14)
-            atr_val = atrs[-1] if atrs else 0.0
-            rl_features = [
-                float(decision.regime_score or 0.0),
-                float(decision.structure_score or 0.0),
-                float(decision.entry_score or 0.0),
-                float(decision.rsi_val or 50.0),
-                float(decision.adx_val or 20.0),
-                float(atr_val),
-                float(spread or 0.0),
-                0.0, 0.0 # wins, losses placeholder
-            ]
-            rl_action, rl_conf = rl_agent.predict_action(rl_features)
-    except Exception as e:
-        logger.debug(f"Failed to get RL agent prediction for analyst prompt: {e}")
+    # RL output is omitted until its feature schema includes measured trade
+    # outcomes; placeholder wins/losses must not be sent as model evidence.
+    rl_action, rl_conf = "unavailable", None
 
     # Statistical engine pass
-    stat_dir, stat_vol = 0, 0.0
+    stat_dir, stat_vol = None, None
     try:
         from brain.statistical_engine import get_statistical_engine
         closes = [c["close"] for c in candles_m5] if isinstance(candles_m5[-1], dict) else [c[4] for c in candles_m5]
@@ -217,21 +193,23 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
 
     # Compile prompt data dicts
     quant_signals = {
-        "lstm": {"direction": lstm_dir, "probability": round(lstm_prob, 2)},
-        "transformer": {"direction": trans_dir, "probability": round(trans_prob, 2)},
-        "rl_agent": {"action": rl_action, "expected_value": round(float(rl_conf) / 100.0, 2)},
-        "statistical_model": {"direction": stat_dir, "volatility_forecast": round(stat_vol, 2)}
+        "lstm": {"direction": lstm_dir, "probability": lstm_prob},
+        "transformer": {"direction": trans_dir, "probability": trans_prob},
+        "rl_agent": {"action": rl_action, "confidence": rl_conf},
+        "statistical_model": {"direction": stat_dir, "volatility_forecast": stat_vol}
     }
     
     performance_context = {
-        "reason_code_historical_win_rate": 58.5, # default
-        "profit_factor": 1.85,
-        "current_drawdown_pct": 0.0,
-        "recent_sharpe": 1.6,
-        "ev_per_trade": 2.2
+        "trade_count": 0,
+        "reason_code_historical_win_rate": None,
+        "profit_factor": None,
+        "current_drawdown_pct": None,
+        "recent_sharpe": None,
+        "ev_per_trade": None,
     }
-    
-    # Try loading from performance DB to populate actuals
+
+    # Populate only values present in the local trade database. No fallback
+    # win rate, profit factor, Sharpe, drawdown, or EV is invented.
     try:
         import sqlite3
         PERF_DB = os.path.join(BASE_DIR, "data", "performance.db")
@@ -239,32 +217,36 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
             conn = sqlite3.connect(PERF_DB)
             cursor = conn.cursor()
             cursor.execute("SELECT profit_usd FROM trades WHERE win_loss IS NOT NULL;")
-            all_profits = [r[0] for r in cursor.fetchall()]
-            if all_profits:
-                wins = [p for p in all_profits if p > 0]
-                losses = [abs(p) for p in all_profits if p < 0]
-                total = len(all_profits)
-                win_rate = (len(wins) / total) * 100.0
-                pf = sum(wins) / sum(losses) if sum(losses) > 0 else 1.0
-                ev = sum(all_profits) / total
-                performance_context["reason_code_historical_win_rate"] = round(win_rate, 1)
-                performance_context["profit_factor"] = round(pf, 2)
-                performance_context["ev_per_trade"] = round(ev, 2)
+            raw_profits = [r[0] for r in cursor.fetchall()]
             conn.close()
-    except Exception:
-        pass
+            all_profits = []
+            for value in raw_profits:
+                try:
+                    value = float(value)
+                    if np.isfinite(value):
+                        all_profits.append(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            if all_profits:
+                wins = [value for value in all_profits if value > 0]
+                losses = [abs(value) for value in all_profits if value < 0]
+                total = len(all_profits)
+                performance_context["trade_count"] = total
+                performance_context["reason_code_historical_win_rate"] = round(
+                    (len(wins) / total) * 100.0, 1
+                )
+                performance_context["profit_factor"] = (
+                    round(sum(wins) / sum(losses), 2) if sum(losses) > 0 else None
+                )
+                performance_context["ev_per_trade"] = round(sum(all_profits) / total, 2)
+    except Exception as perf_err:
+        logger.debug("Historical performance context unavailable: %s", perf_err)
 
-    try:
-        from modules.performance import get_rolling_win_rate
-        wr = get_rolling_win_rate(last_n=20)
-        performance_context["reason_code_historical_win_rate"] = wr
-    except Exception:
-        pass
-
-    # Drawdown check
+    # Drawdown is populated only when the risk manager can calculate it.
     try:
         dd_val = risk.calculate_current_drawdown(equity)
-        performance_context["current_drawdown_pct"] = round(dd_val, 2)
+        if dd_val is not None and np.isfinite(float(dd_val)):
+            performance_context["current_drawdown_pct"] = round(float(dd_val), 2)
     except Exception:
         pass
 
@@ -282,24 +264,24 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
     market_microstructure = {
         "symbol": sym,
         "volatility_regime": vol_regime,
-        "order_flow_imbalance": 0.12 if decision.direction == "BUY" else -0.12,
-        "liquidity_score": round(1.0 - (float(spread) / 100.0), 2),
+        "order_flow_imbalance": None,
+        "liquidity_score": None,
         "current_spread": float(spread),
-        "estimated_slippage": 0.5
+        "estimated_slippage": None
     }
 
     structure_context = {
-        "htf_bias": "bullish" if decision.direction == "BUY" else "bearish",
-        "mtf_zone": "demand" if decision.direction == "BUY" else "supply",
+        "htf_bias": None,
+        "mtf_zone": None,
         "ltf_trigger": decision.pattern,
-        "smc_context": decision.mode
+        "smc_context": None
     }
 
     risk_state = {
         "max_position_size": decision.lot,
         "cooldown_flag": risk.get_cooldown_left() > 0,
         "daily_trade_count": risk.daily_trades,
-        "daily_trade_limit": 50
+        "daily_trade_limit": int(getattr(cfg, "MAX_TRADES_PER_DAY", getattr(cfg, "MAX_DAILY_TRADES", 0)))
     }
 
     # Query LLM analyst
