@@ -79,7 +79,8 @@ class PatternBacktestEngine:
         slippage_pts: float = 10.0,
         point: float = 0.01,
         initial_balance: float = 10000.0,
-        win_probability_provider: Optional[Callable[..., float]] = None,
+        win_probability_provider: Optional[Callable[..., Dict[str, Any]]] = None,
+        contract_size: Optional[float] = None,
     ):
         self.symbol = symbol
         self.lot_size = lot_size
@@ -90,6 +91,7 @@ class PatternBacktestEngine:
         # Must be a point-in-time calibrator trained only on data before the
         # evaluated decision. Raw consensus scores are not probabilities.
         self.win_probability_provider = win_probability_provider
+        self.contract_size = contract_size
 
         self.trigger_engine = RealTimeEntryTriggerEngine()
         self.chase_detector = EntryChaseDetector()
@@ -117,6 +119,7 @@ class PatternBacktestEngine:
             "negative_ev": 0,
             "assertion_fail": 0,
             "uncalibrated_probability": 0,
+            "contract_size_unavailable": 0,
         }
 
         equity = self.initial_balance
@@ -203,15 +206,22 @@ class PatternBacktestEngine:
             bid = current_price - (self.spread_pts * self.point) / 2.0
             entry_price = ask if trigger.direction == "BUY" else bid
 
-            win_prob = self._get_calibrated_win_probability(
+            if (self.contract_size is None
+                    or not math.isfinite(float(self.contract_size))
+                    or float(self.contract_size) <= 0):
+                no_trade_reasons["contract_size_unavailable"] += 1
+                continue
+
+            calibrated = self._get_calibrated_win_probability(
                 consensus=consensus,
                 snapshot=snapshot,
                 trigger=trigger,
                 decision_time=now,
             )
-            if win_prob is None:
+            if calibrated is None:
                 no_trade_reasons["uncalibrated_probability"] += 1
                 continue
+            win_prob, probability_evidence_id = calibrated
 
             ev_res = self.ev_engine.evaluate_ev(
                 direction=trigger.direction,
@@ -224,6 +234,8 @@ class PatternBacktestEngine:
                 spread_pts=self.spread_pts,
                 point=self.point,
                 slippage_pts=self.slippage_pts,
+                contract_size=self.contract_size,
+                probability_evidence_id=probability_evidence_id,
             )
 
             if not ev_res.approved:
@@ -273,26 +285,30 @@ class PatternBacktestEngine:
         snapshot: FrozenDecisionSnapshot,
         trigger: EntryTrigger,
         decision_time: datetime,
-    ) -> Optional[float]:
-        """Return only a point-in-time calibrated probability, never a consensus score."""
+    ) -> Optional[Tuple[float, str]]:
+        """Return a point-in-time probability plus its calibration evidence identifier."""
         if not callable(self.win_probability_provider):
             return None
         try:
-            value = float(self.win_probability_provider(
+            evidence = self.win_probability_provider(
                 consensus=consensus,
                 snapshot=snapshot,
                 trigger=trigger,
                 decision_time=decision_time,
                 symbol=self.symbol,
-            ))
+            )
+            if not isinstance(evidence, dict):
+                return None
+            value = float(evidence.get("probability"))
+            evidence_id = str(evidence.get("evidence_id") or "").strip()
         except (TypeError, ValueError, OverflowError, ArithmeticError):
             return None
         except Exception as exc:
             logger.warning("[PATTERN BACKTEST] Probability calibration unavailable: %s", exc)
             return None
-        if not math.isfinite(value) or not 0.0 < value < 1.0:
+        if not evidence_id or not math.isfinite(value) or not 0.0 < value < 1.0:
             return None
-        return value
+        return value, evidence_id
 
     def _simulate_pattern_outcome(
         self,
@@ -310,7 +326,7 @@ class PatternBacktestEngine:
         if not future_bars:
             return None
 
-        contract_size = 100 if "XAUUSD" in self.symbol else 100000
+        contract_size = float(self.contract_size)
         direction = trigger.direction
         sl_dist = abs(entry_price - sl_price)
         tp_dist = abs(tp_price - entry_price)
