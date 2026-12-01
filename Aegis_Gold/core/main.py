@@ -1874,8 +1874,8 @@ async def main_loop():
                         telegram.send("No owned positions were returned. Verify the current positions in MT5.")
                     else:
                         telegram.send(
-                            f"Close-all result: {close_result['closed']}/{close_result['requested']} "
-                            "positions confirmed closed. Verify the remaining positions in MT5."
+                            f"Close requests accepted: {close_result['accepted']}/{close_result['requested']}. "
+                            "This is not confirmation that positions are closed; verify in MT5."
                         )
                 elif cmd == "/stop":  
                     risk.stop_today = True
