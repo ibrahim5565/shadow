@@ -103,6 +103,9 @@ def make_candidate(**overrides):
         sl_points=160, tp_points=256, lot=0.01, confidence=0.70,
         timestamp=now_iso(), data_timestamp=now_iso(),
         causal_valid=True, risk_valid=True,
+        edge_evidence_id="TEST_ONLY_OOS_EVIDENCE",
+        cost_model_id="TEST_ONLY_BROKER_COST_MODEL",
+        risk_usd=1.60,
         final_score=0.0, wait_reason="", trade_class="",
     )
     base.update(overrides)
@@ -327,6 +330,15 @@ class TestAuthorizationBuilderGates(unittest.TestCase):
         for ev in (-0.50, 0.0):
             self._expect_block(ab.WAIT_NEGATIVE_EV, expected_value=ev)
 
+    def test_missing_edge_evidence_blocks(self):
+        self._expect_block(ab.WAIT_NO_EDGE_EVIDENCE, edge_evidence_id="")
+
+    def test_missing_cost_model_blocks(self):
+        self._expect_block(ab.WAIT_COST_MODEL_UNAVAILABLE, cost_model_id="")
+
+    def test_missing_measured_risk_blocks(self):
+        self._expect_block(ab.WAIT_NEGATIVE_EV, risk_usd=0.0)
+
     def test_rr_thresholds_by_trade_class(self):
         # small-pattern class: >= 1.25 (strict below)
         self._expect_block(ab.WAIT_RR_TOO_LOW, risk_reward=1.00)
@@ -338,12 +350,12 @@ class TestAuthorizationBuilderGates(unittest.TestCase):
         cmac = make_candidate(signal_type="MACRO_CONTINUATION", risk_reward=1.50)
         self.assertTrue(_auth(cmac).authorized)          # boundary inclusive
 
-    def test_spread_cost_cap_vs_expected_value(self):
-        # cost = s * p * lot * 100 ; cap = 0.5 * max(EV, 1.0) = 1.0 USD here
-        c = make_candidate(expected_value=2.00)
+    def test_spread_cost_cap_uses_broker_aware_cost_model_value(self):
+        # cap = 0.5 * max(net EV, 1.0) = 1.0 USD here
+        c = make_candidate(expected_value=2.00, spread_cost=1.10)
         self.assertIsNone(_auth(c, spread_pts=110.0))
         self.assertEqual(c.wait_reason, ab.WAIT_SPREAD_TOO_HIGH)
-        ok = make_candidate(expected_value=2.00)         # exactly at cap passes
+        ok = make_candidate(expected_value=2.00, spread_cost=1.00)
         self.assertTrue(_auth(ok, spread_pts=100.0).authorized)
 
     def test_sl_floors_per_symbol(self):
@@ -573,7 +585,13 @@ if BRAIN_OK:
             d = Decision(action="TRADE", direction="BUY", lot=0.01,
                          tp_points=300, sl_points=180, confidence=70,
                          rr_ratio=0.0, structure_score=70, entry_score=60,
-                         consensus_score=0.6)
+                         consensus_score=0.6, entry_price=2360.0,
+                         signal_timestamp=datetime.now(timezone.utc).timestamp() - 300,
+                         expected_value_usd=2.00,
+                         edge_evidence_id="TEST_ONLY_OOS_EVIDENCE",
+                         spread_cost_usd=0.35,
+                         cost_model_id="TEST_ONLY_BROKER_COST_MODEL",
+                         risk_usd=1.60)
             for k, v in overrides.items():
                 setattr(d, k, v)
             return d
@@ -620,8 +638,11 @@ if BRAIN_OK:
             self.assertIn(ab.WAIT_MACRO_CONTRADICTION, out.reason)
 
         def test_wide_spread_downgrades_to_wait(self):
-            # ev=1.75 -> cap 0.875 USD ; cost @spread=100 -> 1.00 exceeds cap
-            out = self._attach(spread=100.0)
+            # Test fixture supplies the broker-aware round-trip cost; it must exceed the EV cap.
+            out = self._attach(
+                decision=self._trade_decision(spread_cost_usd=1.10),
+                spread=100.0,
+            )
             self.assertEqual(out.action, "WAIT")
             self.assertIn(ab.WAIT_SPREAD_TOO_HIGH, out.reason)
 
