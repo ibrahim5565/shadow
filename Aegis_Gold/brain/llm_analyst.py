@@ -166,7 +166,9 @@ class LLMTradingAnalyst:
         
         # Edge checks
         wr = performance_context.get("reason_code_historical_win_rate")
-        pf = performance_context.get("profit_factor")
+        pf = performance_context.get("reason_code_profit_factor")
+        reason_n = performance_context.get("reason_code_trade_count", 0)
+        reason_ev = performance_context.get("reason_code_ev_per_trade")
         dd = performance_context.get("current_drawdown_pct")
 
         edge_quality = "neutral"
@@ -181,6 +183,18 @@ class LLMTradingAnalyst:
             except (TypeError, ValueError, OverflowError):
                 pass
             
+        # A strategy-wide account statistic is not a setup-specific OOS edge.
+        # Require at least 100 observations for this exact reason-code bucket.
+        try:
+            edge_n = int(reason_n)
+            edge_ev = float(reason_ev)
+            edge_evidence_available = (
+                edge_n >= 100 and wr is not None and pf is not None
+                and math.isfinite(edge_ev)
+            )
+        except (TypeError, ValueError, OverflowError):
+            edge_evidence_available = False
+
         # Microstructure checks — use symbol-aware max spread
         spread = market_microstructure.get("current_spread")
         symbol_hint = market_microstructure.get("symbol", "")
@@ -249,10 +263,14 @@ class LLMTradingAnalyst:
             reason = "drawdown_veto"
             risk_str = f"Account drawdown at {drawdown_value}% is too high."
             
+        if not edge_evidence_available:
+            rec = "reject"
+            reason = "reason_code_oos_edge_unavailable"
+            risk_str = "No validated out-of-sample edge with at least 100 observations exists for this exact setup."
         if micro_quality == "degraded":
             rec = "reject"
             reason = "spread_veto"
-            risk_str = f"Spread {spread} exceeds standard thresholds."
+            risk_str = f"Spread {spread_value if spread_value is not None else 'unavailable'} exceeds or cannot be verified against the threshold."
 
         # Template natural language thought
         thought = (
