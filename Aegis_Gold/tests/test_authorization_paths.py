@@ -610,6 +610,13 @@ if BRAIN_OK:
             wait_dec = Decision(action="WAIT", reason="no setup")
             self.assertIs(self._attach(wait_dec), wait_dec)
 
+        def test_missing_oos_evidence_downgrades_to_wait(self):
+            dec = self._trade_decision(edge_evidence_id="")
+            out = self._attach(dec)
+            self.assertEqual(out.action, "WAIT")
+            self.assertEqual(out.confidence, 0)
+            self.assertIn(ab.WAIT_NO_EDGE_EVIDENCE, out.reason)
+
         def test_trade_receives_canonical_authorization(self):
             dec = self._trade_decision()
             out = self._attach(dec)
