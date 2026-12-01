@@ -10,6 +10,7 @@ import csv
 import time
 import asyncio
 import logging
+import math
 import threading
 import webbrowser
 import gc
@@ -47,6 +48,25 @@ from brain.position_supervisor import PositionSupervisor
 from brain.gpt_brain import GPTBrain
 from brain.indicators import ATR
 import modules.performance as perf
+
+def _reported_fill_volume(result, requested_lot: float) -> float:
+    """Use broker-reported executed volume; never label a partial fill as full size."""
+    try:
+        actual = float(getattr(result, "volume", 0.0) or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        actual = 0.0
+    if math.isfinite(actual) and actual > 0:
+        return actual
+
+    partial_code = getattr(__import__("MetaTrader5"), "TRADE_RETCODE_DONE_PARTIAL", 10010)
+    if getattr(result, "retcode", None) == partial_code:
+        logger.critical(
+            "[PARTIAL FILL] Broker returned partial execution without a valid filled volume; "
+            "recording volume as 0.0 until reconciled from MT5 positions."
+        )
+        return 0.0
+    return float(requested_lot)
+
 
 # Scan interval (seconds) – default 120s
 SCAN_INTERVAL = getattr(cfg, 'SCAN_INTERVAL', 120)
@@ -2359,6 +2379,7 @@ async def main_loop():
                         )
 
                         if result:
+                            filled_lot = _reported_fill_volume(result, decision.lot)
                             last_trade_time = time.time()
                             last_trade_time_per_sym[sym] = time.time()
                             risk.on_trade_open(session, result.order, direction=decision.direction, symbol=sym)
@@ -2409,7 +2430,7 @@ async def main_loop():
                             perf.log_trade_open(
                                 ticket=result.order, symbol=sym, direction=decision.direction,
                                 entry_price=result.price, sl=decision.sl_points, tp=decision.tp_points,
-                                lot=decision.lot, regime=decision.regime, pattern=decision.pattern,
+                                lot=filled_lot, regime=decision.regime, pattern=decision.pattern,
                                 adx=decision.adx_val, rsi=decision.rsi_val, confidence=decision.confidence,
                                 session=session, atr=decision.atr_estimate,
                                 pattern_tier=getattr(decision, 'pattern_tier', 'scalp'),
@@ -2433,7 +2454,7 @@ async def main_loop():
                                 "direction":          decision.direction,
                                 "entry_price":        result.price,
                                 "slippage_pts":       f"{slippage:.1f}",
-                                "lot":                decision.lot,
+                                "lot":                filled_lot,
                                 "spread_at_entry":    f"{spread:.0f}",
                                 "signal_score":       decision.confidence,
                                 "ai_approved":        "YES" if ai_approved else "NO",
@@ -2604,6 +2625,7 @@ async def main_loop():
                             )
 
                             if result:
+                                filled_lot = _reported_fill_volume(result, decision.lot)
                                 last_trade_time = time.time()
                                 last_trade_time_per_sym[sym] = time.time()
                                 risk.on_trade_open(session, result.order, direction=decision.direction, symbol=sym)
@@ -2654,7 +2676,7 @@ async def main_loop():
                                 perf.log_trade_open(
                                     ticket=result.order, symbol=sym, direction=decision.direction,
                                     entry_price=result.price, sl=decision.sl_points, tp=decision.tp_points,
-                                    lot=decision.lot, regime=decision.regime, pattern=decision.pattern,
+                                    lot=filled_lot, regime=decision.regime, pattern=decision.pattern,
                                     adx=decision.adx_val, rsi=decision.rsi_val, confidence=decision.confidence,
                                     session=session, atr=decision.atr_estimate,
                                     pattern_tier=getattr(decision, 'pattern_tier', 'scalp'),
@@ -2678,7 +2700,7 @@ async def main_loop():
                                     "direction":          decision.direction,
                                     "entry_price":        result.price,
                                     "slippage_pts":       f"{slippage:.1f}",
-                                    "lot":                decision.lot,
+                                    "lot":                filled_lot,
                                     "spread_at_entry":    f"{spread:.0f}",
                                     "signal_score":       decision.confidence,
                                     "ai_approved":        "YES" if ai_approved else "NO",
