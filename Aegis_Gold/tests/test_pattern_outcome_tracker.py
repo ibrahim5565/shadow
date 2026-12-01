@@ -205,9 +205,9 @@ def test_historical_edge_calculation():
     Test: Historical edge calculation with multiple patterns
     
     Setup:
-    - 10 patterns total
-    - 7 winners (TP hit)
-    - 3 losers (SL hit)
+    - 100 patterns total
+    - 70 winners (TP hit)
+    - 30 losers (SL hit)
     - Win rate = 70%
     - Expected R should be positive
     """
@@ -222,7 +222,7 @@ def test_historical_edge_calculation():
         detection_time = datetime(2026, 8, 11, 10, 0, 0)
         
         # Create 7 winning patterns
-        for i in range(7):
+        for i in range(70):
             pattern_id = f"win_pattern_{i}"
             tracker.track_pattern(
                 pattern_id=pattern_id,
@@ -253,7 +253,7 @@ def test_historical_edge_calculation():
             )
         
         # Create 3 losing patterns
-        for i in range(3):
+        for i in range(30):
             pattern_id = f"loss_pattern_{i}"
             tracker.track_pattern(
                 pattern_id=pattern_id,
@@ -291,9 +291,9 @@ def test_historical_edge_calculation():
         )
         
         assert edge['sufficient_data'] == True, "Should have sufficient data"
-        assert edge['sample_size'] == 10, f"Should have 10 patterns: got {edge['sample_size']}"
-        assert edge['win_count'] == 7, f"Should have 7 wins: got {edge['win_count']}"
-        assert edge['loss_count'] == 3, f"Should have 3 losses: got {edge['loss_count']}"
+        assert edge['sample_size'] == 100, f"Should have 10 patterns: got {edge['sample_size']}"
+        assert edge['win_count'] == 70, f"Should have 7 wins: got {edge['win_count']}"
+        assert edge['loss_count'] == 30, f"Should have 3 losses: got {edge['loss_count']}"
         assert edge['win_rate'] == 70.0, f"Win rate should be 70%: got {edge['win_rate']}"
         
         # Expected R = (0.7 * 3.0) + (0.3 * -1.0) = 2.1 - 0.3 = 1.8
@@ -301,7 +301,9 @@ def test_historical_edge_calculation():
         assert 1.7 <= expected_r <= 1.9, \
             f"Expected R should be ~1.8: got {expected_r}"
         
-        assert edge['tradeable'] == True, "Pattern with positive edge should be tradeable"
+        assert edge['positive_gross_expectancy'] is True
+        assert edge['tradeable'] is False
+        assert "NOT_COST_ADJUSTED_OOS" in edge["tradeability_block_reason"]
         
         print("✓ Historical edge calculation works")
     
@@ -500,3 +502,18 @@ if __name__ == "__main__":
         import traceback
         traceback.print_exc()
         sys.exit(1)
+
+
+def test_historical_edge_enforces_minimum_one_hundred_even_if_caller_requests_less():
+    from brain.pattern_outcome_tracker import PatternOutcomeTracker
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+        temp_path = f.name
+    try:
+        tracker = PatternOutcomeTracker(storage_path=temp_path)
+        result = tracker.calculate_historical_edge(min_sample_size=1)
+        assert result["sufficient_data"] is False
+        assert result["sample_size"] == 0
+        assert "0 < 100" in result["message"]
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
