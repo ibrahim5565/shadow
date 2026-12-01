@@ -42,7 +42,7 @@ from modules.mt5_gateway import MT5Gateway
 from modules.feature_factory import FeatureFactory
 from modules.risk_manager import RiskManager
 from modules.telegram_bot import TelegramBot
-from brain.brain import decide as brain_decide, verify_direction_integrity
+from brain.brain import decide as brain_decide, verify_direction_integrity, mark_candle_traded
 from brain.ai_supervisor import AISupervisor
 from brain.position_supervisor import PositionSupervisor
 from brain.gpt_brain import GPTBrain
@@ -2199,7 +2199,8 @@ async def main_loop():
                             "score": score,
                             "spread": spread,
                             "session": session,
-                            "ai_approved": ai_approved
+                            "ai_approved": ai_approved,
+                            "candle_timestamp": _closed_ct
                         })
 
                 # Process ranked candidates
@@ -2394,6 +2395,7 @@ async def main_loop():
                         )
 
                         if result:
+                            mark_candle_traded(sym, primary_cand.get("candle_timestamp"))
                             filled_lot = _reported_fill_volume(result, decision.lot)
                             last_trade_time = time.time()
                             last_trade_time_per_sym[sym] = time.time()
@@ -2640,6 +2642,7 @@ async def main_loop():
                             )
 
                             if result:
+                                mark_candle_traded(sym, queued_cand.get("candle_timestamp"))
                                 filled_lot = _reported_fill_volume(result, decision.lot)
                                 last_trade_time = time.time()
                                 last_trade_time_per_sym[sym] = time.time()
