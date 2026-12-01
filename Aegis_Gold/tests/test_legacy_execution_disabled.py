@@ -152,8 +152,10 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         self.assertNotIn("-or $_.CommandLine -match", stop_script)
         self.assertNotIn("taskkill /im python.exe", stop_script.lower())
         self.assertNotIn("del /f", stop_script.lower())
-        self.assertIn('python "%~dp0start_aegis.py"', start_script)
-        self.assertIn('python "%~dp0start_aegis.py"', restart_script)
+        self.assertIn('set "PYTHON_EXE=python"', start_script)
+        self.assertIn('"%PYTHON_EXE%" "%~dp0start_aegis.py"', start_script)
+        self.assertIn('set "PYTHON_EXE=python"', restart_script)
+        self.assertIn('"%PYTHON_EXE%" "%~dp0start_aegis.py"', restart_script)
 
     def test_telegram_stop_today_uses_persistent_risk_lock(self):
         main_source = (PROJECT_ROOT / "core" / "main.py").read_text(encoding="utf-8")
