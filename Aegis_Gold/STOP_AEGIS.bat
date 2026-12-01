@@ -13,9 +13,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$_.CommandLine -match '(?i)(start_aegis|watchdog)\.py|core[\\/]+main\.py' }; " ^
   "$procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " ^
   "Write-Host ('Stopped ' + @($procs).Count + ' Aegis Python process(es).')"
-if exist "data\bot.lock" del /f "data\bot.lock"
-if exist "data\watchdog.lock" del /f "data\watchdog.lock"
-if exist "data\daemon.lock" del /f "data\daemon.lock"
 echo.
 echo Emergency stop command completed. Verify Aegis processes in Task Manager.
 pause
