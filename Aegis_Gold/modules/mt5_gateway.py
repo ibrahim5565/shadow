@@ -64,8 +64,19 @@ class MT5Gateway:
             logger.critical("[DEMO GUARD] Verification error; blocking: %s", exc)
             return False
 
+    def _owns_position(self, position) -> bool:
+        """Fail closed unless a position belongs to this Aegis instance."""
+        owned_magic = getattr(position, "magic", None)
+        if owned_magic != cfg.MAGIC_NUMBER:
+            logger.warning(
+                "[POSITION OWNERSHIP] Refusing operation on ticket=%s magic=%s; expected=%s",
+                getattr(position, "ticket", "unknown"), owned_magic, cfg.MAGIC_NUMBER,
+            )
+            return False
+        return True
+
     def _order_result_accepted(self, result) -> bool:
-        """Return True for fully or partially executed MT5 trade requests."""
+        """Return True for fully or partially executed MT5 trade requests.""
         if result is None:
             return False
         retcode = getattr(result, "retcode", None)
@@ -796,8 +807,10 @@ class MT5Gateway:
         return self.get_open_positions(symbol=symbol)
 
     def close_position(self, position):
-        """Market-close an open position with symbol awareness."""
+        """Market-close an Aegis-owned position with symbol awareness."""
         try:
+            if not self._owns_position(position):
+                return None
             symbol = position.symbol
             tick = mt5.symbol_info_tick(symbol)
             if tick is None: return None
@@ -828,8 +841,10 @@ class MT5Gateway:
             return None
 
     def close_partial_position(self, position, volume: float):
-        """Market-close a partial volume of an open position."""
+        """Partially close an Aegis-owned position."""
         try:
+            if not self._owns_position(position):
+                return None
             symbol = position.symbol
             tick = mt5.symbol_info_tick(symbol)
             if tick is None: return None
@@ -873,7 +888,9 @@ class MT5Gateway:
             pos = mt5.positions_get(ticket=ticket)
             if not pos: return False
             pos = pos[0]
-            
+            if not self._owns_position(pos):
+                return False
+
             data = self.symbols_data.get(symbol)
             if not data: return False
             digits = data["digits"]
@@ -899,6 +916,8 @@ class MT5Gateway:
             if not pos:
                 return False
             pos = pos[0]
+            if not self._owns_position(pos):
+                return False
 
             data = self.symbols_data.get(symbol)
             if not data:
