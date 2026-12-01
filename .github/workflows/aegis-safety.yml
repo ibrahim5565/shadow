@@ -41,4 +41,5 @@ jobs:
             Aegis_Gold/tests/test_wait_confidence_invariant.py \
             Aegis_Gold/tests/test_legacy_execution_disabled.py \
             Aegis_Gold/tests/test_sl_enforcement.py \
-            Aegis_Gold/tests/test_telegram_safe_controls.py
+            Aegis_Gold/tests/test_telegram_safe_controls.py \\
+  Aegis_Gold/tests/test_quant_risk_engine_safety.py
