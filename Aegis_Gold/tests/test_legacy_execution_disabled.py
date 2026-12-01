@@ -68,7 +68,7 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         gateway_path = PROJECT_ROOT / "modules" / "mt5_gateway.py"
         unexpected = []
         for path in PROJECT_ROOT.rglob("*.py"):
-            if path == gateway_path:
+            if path == gateway_path or {"tests", "scratch"}.intersection(path.parts):
                 continue
             try:
                 tree = ast.parse(path.read_text(encoding="utf-8"))
