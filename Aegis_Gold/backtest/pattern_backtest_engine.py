@@ -245,7 +245,7 @@ class PatternBacktestEngine:
             if calibrated is None:
                 no_trade_reasons["uncalibrated_probability"] += 1
                 continue
-            win_prob, probability_evidence_id = calibrated
+            win_prob, probability_evidence_id, probability_sample_size, probability_training_cutoff = calibrated
 
             ev_res = self.ev_engine.evaluate_ev(
                 direction=trigger.direction,
@@ -260,6 +260,10 @@ class PatternBacktestEngine:
                 slippage_pts=self.slippage_pts,
                 contract_size=self.contract_size,
                 probability_evidence_id=probability_evidence_id,
+                probability_sample_size=probability_sample_size,
+                probability_is_out_of_sample=True,
+                probability_training_cutoff=probability_training_cutoff,
+                decision_time=now.isoformat(),
             )
 
             if not ev_res.approved:
@@ -323,8 +327,8 @@ class PatternBacktestEngine:
         snapshot: FrozenDecisionSnapshot,
         trigger: EntryTrigger,
         decision_time: datetime,
-    ) -> Optional[Tuple[float, str]]:
-        """Return a point-in-time probability plus its calibration evidence identifier."""
+    ) -> Optional[Tuple[float, str, int, str]]:
+        """Return probability and auditable OOS evidence, trained before decision time."""
         if not callable(self.win_probability_provider):
             return None
         try:
@@ -339,14 +343,25 @@ class PatternBacktestEngine:
                 return None
             value = float(evidence.get("probability"))
             evidence_id = str(evidence.get("evidence_id") or "").strip()
+            sample_size = int(evidence.get("sample_size", 0))
+            is_oos = evidence.get("is_out_of_sample") is True
+            cutoff_raw = evidence.get("training_cutoff_time")
+            cutoff = datetime.fromisoformat(str(cutoff_raw).replace("Z", "+00:00"))
+            decision_dt = decision_time
+            if cutoff.tzinfo is None or decision_dt.tzinfo is None:
+                return None
+            cutoff = cutoff.astimezone(timezone.utc)
+            decision_dt = decision_dt.astimezone(timezone.utc)
         except (TypeError, ValueError, OverflowError, ArithmeticError):
             return None
         except Exception as exc:
             logger.warning("[PATTERN BACKTEST] Probability calibration unavailable: %s", exc)
             return None
-        if not evidence_id or not math.isfinite(value) or not 0.0 < value < 1.0:
+        if (not evidence_id or sample_size < 100 or not is_oos
+                or cutoff >= decision_dt
+                or not math.isfinite(value) or not 0.0 < value < 1.0):
             return None
-        return value, evidence_id
+        return value, evidence_id, sample_size, cutoff.isoformat()
 
     def _simulate_pattern_outcome(
         self,
