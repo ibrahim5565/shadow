@@ -85,6 +85,13 @@ class TestSLEnforcement(unittest.TestCase):
         res = self.gateway.verify_sl_enforcement()
         self.assertTrue(res, "verify_sl_enforcement() must return True")
 
+    def test_lot_below_broker_minimum_is_rejected_not_raised(self):
+        # If the broker minimum is 0.01, a risk-sized 0.005 request must be
+        # rejected rather than silently increased to 0.01.
+        with patch.object(gateway_module.mt5, "symbol_info", return_value=None, create=True):
+            with self.assertRaisesRegex(ValueError, "below broker minimum"):
+                self.gateway.normalize_volume("XAUUSD", 0.005)
+
     def test_nan_lot_is_rejected(self):
         with self.assertRaises(ValueError):
             self.gateway.build_order_request(
