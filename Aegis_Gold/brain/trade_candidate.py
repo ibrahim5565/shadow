@@ -63,6 +63,10 @@ class TradeCandidate:
     final_score: float = 0.0  # Computed composite
     wait_reason: str = ""     # Set if this candidate is rejected
     trade_class: str = ""     # TradeClass value, derived
+    # Authorization evidence: these must be measured, not synthesized from defaults.
+    edge_evidence_id: str = ""
+    cost_model_id: str = ""
+    risk_usd: float = 0.0
 
     def __post_init__(self):
         """Derive trade_class from signal_type."""
@@ -109,4 +113,7 @@ class TradeCandidate:
             "final_score": self.final_score,
             "wait_reason": self.wait_reason,
             "trade_class": self.trade_class,
+            "edge_evidence_id": self.edge_evidence_id,
+            "cost_model_id": self.cost_model_id,
+            "risk_usd": self.risk_usd,
         }
