@@ -1634,7 +1634,8 @@ async def main_loop():
                         session_fast = shared_state.get("session", "LONDON")
 
                         dec = brain_decide(ticks_list, candles_list, acct_fast, risk,
-                                          session_fast, spread_fast, sym_point, symbol=sym)
+                                          session_fast, spread_fast, sym_point, symbol=sym,
+                                          candles_are_closed=True)
                         with state_lock:
                             symbol_analysis_state[sym] = {
                                 "symbol":          sym,
@@ -2038,27 +2039,24 @@ async def main_loop():
                         skip_trade = True
 
                     # Run Brain Decision (always run to update display metrics)
-                    decision = brain_decide(ticks, candles_m5, acct, risk, session, spread, sym_point, symbol=sym, candles_m1=candles_m1)
+                    decision = brain_decide(ticks, candles_m5, acct, risk, session, spread, sym_point,
+                                             symbol=sym, candles_m1=candles_m1,
+                                             candles_are_closed=True)
 
                     # ── LIVE TRACE: CANDLE_TRACE (completed closed candle only) ──
-                    # MT5 returns [-1] = currently forming bar, [-2] = last CLOSED bar.
-                    # Pattern detection uses the CLOSED bar only; log both for audit.
+                    # get_candles_m5() uses MT5 start_pos=1: every returned
+                    # bar is already closed. The newest completed bar is [-1].
                     _closed_ct = None
                     _forming_ct = None
                     try:
-                        # BUGFIX (AC-3): the MT5 feed is a numpy structured
-                        # array, not list/tuple — extract timestamps
-                        # positionally (time, open, high, low, close, ...).
                         from brain.brain import _extract_candle_time
                         if candles_m5 is not None and len(candles_m5) >= 1:
-                            _forming_ct = _extract_candle_time(candles_m5[-1])
-                        if candles_m5 is not None and len(candles_m5) >= 2:
-                            _closed_ct = _extract_candle_time(candles_m5[-2])
+                            _closed_ct = _extract_candle_time(candles_m5[-1])
                     except Exception:
                         pass
                     logger.info(
                         f"[CANDLE_TRACE] symbol={sym} closed_candle_time={_closed_ct} "
-                        f"forming_candle_time={_forming_ct} pattern={decision.pattern} "
+                        f"forming_candle_time=NONE pattern={decision.pattern} 
                         f"pattern_direction={getattr(decision, 'pattern_direction', 'NA')} "
                         f"decision_direction={decision.direction} action={decision.action}"
                     )
@@ -2141,6 +2139,11 @@ async def main_loop():
                         logger.warning(f"[EXECUTION BLOCKED] {sym} {decision.direction} rejected: Missing valid TradeAuthorization contract.")
                         decision.action = "WAIT"
                         decision.reason = "UNAUTHORIZED_EXECUTION_ATTEMPT"
+
+                    # Main-loop vetoes can convert a previously valid candidate
+                    # to WAIT after the brain's own final invariant check.
+                    if decision.action != "TRADE":
+                        decision.confidence = 0
 
                     with state_lock:
                         shared_state["analysis"] = {
