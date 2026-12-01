@@ -127,6 +127,7 @@ class PatternBacktestEngine:
             "assertion_fail": 0,
             "uncalibrated_probability": 0,
             "contract_size_unavailable": 0,
+            "invalid_price_levels": 0,
         }
 
         equity = self.initial_balance
@@ -160,8 +161,17 @@ class PatternBacktestEngine:
 
                 direction = getattr(smc_res, "direction", "WAIT") if not isinstance(smc_res, dict) else smc_res.get("direction", "WAIT")
                 if direction in ("BUY", "SELL"):
-                    ob_high = getattr(smc_res, "ob_high", current_price + 10 * self.point) if not isinstance(smc_res, dict) else smc_res.get("ob_high", current_price + 10 * self.point)
-                    ob_low = getattr(smc_res, "ob_low", current_price - 10 * self.point) if not isinstance(smc_res, dict) else smc_res.get("ob_low", current_price - 10 * self.point)
+                    ob_high = getattr(smc_res, "ob_high", 0.0) if not isinstance(smc_res, dict) else smc_res.get("ob_high", 0.0)
+                    ob_low = getattr(smc_res, "ob_low", 0.0) if not isinstance(smc_res, dict) else smc_res.get("ob_low", 0.0)
+                    try:
+                        ob_high, ob_low = float(ob_high), float(ob_low)
+                    except (TypeError, ValueError, OverflowError):
+                        no_trade_reasons["invalid_price_levels"] += 1
+                        continue
+                    if (not math.isfinite(ob_high) or not math.isfinite(ob_low)
+                            or ob_low <= 0 or ob_high <= ob_low):
+                        no_trade_reasons["invalid_price_levels"] += 1
+                        continue
                     inval = ob_low - 5 * self.point if direction == "BUY" else ob_high + 5 * self.point
                     setup_lvl = ob_high if direction == "BUY" else ob_low
 
@@ -169,9 +179,11 @@ class PatternBacktestEngine:
                         setup_id=f"setup_{idx}",
                         symbol=self.symbol,
                         direction_bias=direction,
-                        formation_time=now - timedelta(minutes=15),
-                        information_available_time=now - timedelta(minutes=5),
-                        confirmation_time=now - timedelta(minutes=5),
+                        # SMCSignal does not expose formation/confirmation timestamps.
+                        # Never invent historical times; mark availability at decision time.
+                        formation_time=now,
+                        information_available_time=now,
+                        confirmation_time=now,
                         setup_level=setup_lvl,
                         invalidation_level=inval,
                         expiry_time=now + timedelta(minutes=30),
@@ -196,11 +208,11 @@ class PatternBacktestEngine:
 
             sl_price = consensus.component_scores.get("sl_price", 0.0)
             tp_price = consensus.component_scores.get("tp_price", 0.0)
-            if not sl_price or not tp_price:
-                sl_dist = 10.0 if "XAUUSD" in self.symbol else 0.0010
-                tp_dist = 30.0 if "XAUUSD" in self.symbol else 0.0030
-                sl_price = current_price - sl_dist if trigger.direction == "BUY" else current_price + sl_dist
-                tp_price = current_price + tp_dist if trigger.direction == "BUY" else current_price - tp_dist
+            if not self._valid_price_geometry(
+                trigger.direction, current_price, sl_price, tp_price
+            ):
+                no_trade_reasons["invalid_price_levels"] += 1
+                continue
 
             # 4. Chase & Staleness Gate
             chase_res = self.chase_detector.evaluate(active_setup, trigger, snapshot, sl_price, tp_price)
@@ -285,6 +297,20 @@ class PatternBacktestEngine:
                 active_setup = None
 
         return self._build_pattern_report(trade_outcomes, no_trade_reasons, self.initial_balance, equity)
+
+    @staticmethod
+    def _valid_price_geometry(direction: str, entry: float, stop: float, target: float) -> bool:
+        try:
+            entry, stop, target = float(entry), float(stop), float(target)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not all(math.isfinite(v) and v > 0 for v in (entry, stop, target)):
+            return False
+        if direction == "BUY":
+            return stop < entry < target
+        if direction == "SELL":
+            return target < entry < stop
+        return False
 
     def _get_calibrated_win_probability(
         self,
