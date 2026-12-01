@@ -64,6 +64,25 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
 
         self.assertEqual(len(send_calls), 5, f"Unexpected MT5 send paths: {send_calls}")
 
+    def test_mt5_order_send_is_centralized_in_gateway_only(self):
+        gateway_path = PROJECT_ROOT / "modules" / "mt5_gateway.py"
+        unexpected = []
+        for path in PROJECT_ROOT.rglob("*.py"):
+            if path == gateway_path:
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "order_send"
+                ):
+                    unexpected.append(f"{path.relative_to(PROJECT_ROOT)}:{node.lineno}")
+        self.assertEqual(unexpected, [], f"Direct MT5 order_send calls outside gateway: {unexpected}")
+
     def test_naked_position_monitor_cannot_bypass_gateway(self):
         monitor = (PROJECT_ROOT / "brain" / "naked_position_monitor.py").read_text(encoding="utf-8")
         main = (PROJECT_ROOT / "core" / "main.py").read_text(encoding="utf-8")
