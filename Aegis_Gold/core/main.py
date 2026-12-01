@@ -58,7 +58,7 @@ def _reported_fill_volume(result, requested_lot: float) -> float:
     if math.isfinite(actual) and actual > 0:
         return actual
 
-    partial_code = getattr(__import__("MetaTrader5"), "TRADE_RETCODE_DONE_PARTIAL", 10010)
+    partial_code = 10010  # MT5 TRADE_RETCODE_DONE_PARTIAL
     if getattr(result, "retcode", None) == partial_code:
         logger.critical(
             "[PARTIAL FILL] Broker returned partial execution without a valid filled volume; "
