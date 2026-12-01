@@ -1,11 +1,3 @@
-' ====================================================================
-' AEGIS / BOT SILENT LAUNCHER
-' Launches the bot batch script in the background with hidden window (0)
-' ====================================================================
-Set WshShell = CreateObject("WScript.Shell")
-Dim scriptDir
-scriptDir = CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName)
-
-' Run START_AEGIS.bat or run_aegis.bat silently
-WshShell.Run """" & scriptDir & "\run_aegis.bat""", 0, False
-Set WshShell = Nothing
+' Legacy silent launcher disabled.
+' It previously invoked run_aegis.bat, which started the watchdog automatically.
+WScript.Echo "BLOCKED: silent/automatic Aegis startup is disabled."
