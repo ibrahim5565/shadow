@@ -27,6 +27,7 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
     def test_gateway_send_paths_check_execution_permission_first(self):
         gateway_path = PROJECT_ROOT / "modules" / "mt5_gateway.py"
         tree = ast.parse(gateway_path.read_text(encoding="utf-8"))
+        _attach_parents(tree)
         send_calls = []
 
         for node in ast.walk(tree):
