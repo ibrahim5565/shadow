@@ -927,17 +927,19 @@ def run_self_diagnosis(gateway, risk_mgr, ai_supervisor, telegram) -> str:
     # 1. MT5 Terminal Status
     is_connected = gateway.is_connected()
     if not is_connected:
-        report.append("⚠️ MT5 Disconnected. Attempting auto-reconnect...")
+        report.append("⚠️ MT5 disconnected. One guarded reconnect attempt will be made.")
         gateway.reconnect()
         time.sleep(3)
         is_connected = gateway.is_connected()
         if not is_connected:
-            report.append("❌ Reconnection failed. Strategy/Terminal is frozen! Restarting process via Watchdog...")
+            report.append(
+                "❌ Reconnection failed. No automatic process restart is configured. "
+                "Inspect the MT5 terminal and connection manually."
+            )
             final_text = "\n".join(report)
             telegram.send(final_text)
-            logger.critical("Self-diagnosis: MT5 disconnected and reconnect failed. Exiting process.")
-            time.sleep(1)
-            sys.exit(-999)
+            logger.critical("Self-diagnosis: MT5 reconnect failed; manual intervention required.")
+            return final_text
         else:
             report.append("✅ Reconnection successful!")
     else:
@@ -947,8 +949,11 @@ def run_self_diagnosis(gateway, risk_mgr, ai_supervisor, telegram) -> str:
     import MetaTrader5 as mt5
     terminal_info = mt5.terminal_info()
     if terminal_info:
-        report.append(f"AlgoTrading Active: {'✅ YES' if terminal_info.trade_allowed else '❌ NO (Turn AlgoTrading ON!)'}")
-        report.append(f"MT5 Term Type: {'LIVE' if getattr(terminal_info, 'trade_live', False) else 'DEMO/TEST'}")
+        report.append(
+            f"MT5 terminal AlgoTrading flag: {'ON' if terminal_info.trade_allowed else 'OFF'}"
+        )
+        report.append("Aegis order execution: HARD-DISABLED by project safety lock")
+        report.append(f"MT5 terminal trade_live flag: {getattr(terminal_info, 'trade_live', 'unknown')}")
     else:
         report.append("AlgoTrading Active: ❌ Failed to fetch terminal info")
         
@@ -956,12 +961,14 @@ def run_self_diagnosis(gateway, risk_mgr, ai_supervisor, telegram) -> str:
     if acct:
         report.append(f"Account Balance: ${acct.get('balance', 0):.2f}")
     else:
-        report.append("Account Info: ❌ Failed to fetch account info! Strategy is frozen! Restarting process...")
+        report.append(
+            "Account Info: ❌ Unavailable. Risk checks fail closed; "
+            "manual MT5 account/connection review is required."
+        )
         final_text = "\n".join(report)
         telegram.send(final_text)
-        logger.critical("Self-diagnosis: Account info is missing. Exiting process.")
-        time.sleep(1)
-        sys.exit(-999)
+        logger.critical("Self-diagnosis: account info unavailable; manual intervention required.")
+        return final_text
         
     # 3. Symbol active status
     sym = cfg.SYMBOL
