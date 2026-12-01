@@ -221,9 +221,7 @@ class TelegramBot:
             filled_lot = 0.0
         if math.isfinite(filled_lot) and filled_lot > 0:
             lot_display = f"{filled_lot:g}"
-        elif getattr(result, "retcode", None) == getattr(
-            __import__("MetaTrader5"), "TRADE_RETCODE_DONE_PARTIAL", 10010
-        ):
+        elif getattr(result, "retcode", None) == 10010:  # MT5 TRADE_RETCODE_DONE_PARTIAL
             lot_display = "UNKNOWN (partial fill; reconcile in MT5)"
         else:
             lot_display = f"{decision.lot:g} (requested; fill volume unavailable)"
