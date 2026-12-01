@@ -102,3 +102,27 @@ class TestPatternBacktestProbabilityCalibration(unittest.TestCase):
         for value in (None, 0.0, -1.0, float("nan"), float("inf"), "invalid"):
             engine = PatternBacktestEngine(contract_size=value)
             self.assertIsNone(engine.contract_size)
+
+
+class TestPatternBacktestPriceGeometry(unittest.TestCase):
+
+    def test_buy_requires_stop_below_entry_and_target_above(self):
+        self.assertTrue(PatternBacktestEngine._valid_price_geometry("BUY", 100, 99, 102))
+        self.assertFalse(PatternBacktestEngine._valid_price_geometry("BUY", 100, 101, 102))
+        self.assertFalse(PatternBacktestEngine._valid_price_geometry("BUY", 100, 99, 100))
+
+    def test_sell_requires_target_below_entry_and_stop_above(self):
+        self.assertTrue(PatternBacktestEngine._valid_price_geometry("SELL", 100, 102, 98))
+        self.assertFalse(PatternBacktestEngine._valid_price_geometry("SELL", 100, 99, 98))
+        self.assertFalse(PatternBacktestEngine._valid_price_geometry("SELL", 100, 102, 100))
+
+    def test_invalid_or_nonfinite_levels_rejected(self):
+        for direction, entry, stop, target in (
+            ("BUY", 100, 99, float("nan")),
+            ("SELL", 100, float("inf"), 98),
+            ("HOLD", 100, 99, 101),
+            ("BUY", -1, -2, 1),
+        ):
+            self.assertFalse(PatternBacktestEngine._valid_price_geometry(
+                direction, entry, stop, target
+            ))
