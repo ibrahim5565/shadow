@@ -131,14 +131,6 @@ def build_trade_authorization(
         candidate.wait_reason = WAIT_RR_TOO_LOW
         return None
 
-    # Spread check: require an observed positive spread and valid point size.
-    spread_cost = spread_pts * point * candidate.lot * 100  # conservative legacy estimate
-    target_usd = candidate.expected_value
-    if spread_cost > MAX_SPREAD_FRACTION * max(target_usd, 1.0):
-        logger.warning(f"[AUTH] {candidate.symbol} spread too high: {spread_cost:.2f} USD")
-        candidate.wait_reason = WAIT_SPREAD_TOO_HIGH
-        return None
-
     # SL floor
     sl_floor = SL_FLOOR_GOLD if ("XAU" in candidate.symbol.upper() or "GOLD" in candidate.symbol.upper()) else SL_FLOOR_EURUSD
     if candidate.sl_points < sl_floor:
@@ -160,6 +152,14 @@ def build_trade_authorization(
             or lot < min_lot or lot > max_lot):
         logger.warning(f"[AUTH] {candidate.symbol} invalid/config-exceeding lot: {candidate.lot} (allowed {min_lot}..{max_lot})")
         candidate.wait_reason = WAIT_LOT_INVALID
+        return None
+
+    # Spread check: require an observed positive spread and valid point size.
+    spread_cost = spread_pts * point * candidate.lot * 100  # conservative legacy estimate
+    target_usd = candidate.expected_value
+    if spread_cost > MAX_SPREAD_FRACTION * max(target_usd, 1.0):
+        logger.warning(f"[AUTH] {candidate.symbol} spread too high: {spread_cost:.2f} USD")
+        candidate.wait_reason = WAIT_SPREAD_TOO_HIGH
         return None
 
     # ── 4. Macro contradiction check ─────────────────────────────────────────
