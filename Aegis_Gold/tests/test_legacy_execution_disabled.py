@@ -82,6 +82,11 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         self.assertIn('python "%~dp0start_aegis.py"', start_script)
         self.assertIn('python "%~dp0start_aegis.py"', restart_script)
 
+    def test_telegram_stop_today_uses_persistent_risk_lock(self):
+        main_source = (PROJECT_ROOT / "core" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("telegram.on_stop_today = risk.manual_stop_today", main_source)
+        self.assertNotIn("telegram.on_stop_today = lambda: setattr(risk, 'stop_today', True)", main_source)
+
     def test_self_diagnosis_does_not_exit_or_claim_watchdog_restart(self):
         main_source = (PROJECT_ROOT / "core" / "main.py").read_text(encoding="utf-8")
         tree = ast.parse(main_source)
