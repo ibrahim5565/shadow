@@ -105,7 +105,7 @@ def make_candidate(**overrides):
         causal_valid=True, risk_valid=True,
         edge_evidence_id="TEST_ONLY_OOS_EVIDENCE",
         cost_model_id="TEST_ONLY_BROKER_COST_MODEL",
-        risk_usd=1.60,
+        risk_usd=16.00,
         final_score=0.0, wait_reason="", trade_class="",
     )
     base.update(overrides)
@@ -591,7 +591,7 @@ if BRAIN_OK:
                          edge_evidence_id="TEST_ONLY_OOS_EVIDENCE",
                          spread_cost_usd=0.35,
                          cost_model_id="TEST_ONLY_BROKER_COST_MODEL",
-                         risk_usd=1.60)
+                         risk_usd=1.80)
             for k, v in overrides.items():
                 setattr(d, k, v)
             return d
