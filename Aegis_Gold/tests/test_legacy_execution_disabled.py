@@ -56,6 +56,14 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
 
         self.assertEqual(len(send_calls), 5, f"Unexpected MT5 send paths: {send_calls}")
 
+    def test_naked_position_monitor_cannot_bypass_gateway(self):
+        monitor = (PROJECT_ROOT / "brain" / "naked_position_monitor.py").read_text(encoding="utf-8")
+        main = (PROJECT_ROOT / "core" / "main.py").read_text(encoding="utf-8")
+        self.assertNotIn("order_send", monitor)
+        self.assertIn("gateway.modify_sl(", monitor)
+        self.assertIn("gateway.close_position(", monitor)
+        self.assertIn("check_and_protect_open_positions(gateway, telegram)", main)
+
     def test_execution_is_hard_disabled_in_project_settings(self):
         settings = (PROJECT_ROOT / "config" / "settings.py").read_text(encoding="utf-8")
         self.assertIn("EXECUTION_ENABLED = False", settings)
