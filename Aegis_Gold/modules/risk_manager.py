@@ -105,10 +105,24 @@ class RiskManager:
     def check_daily_reset(self):
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         if today != self.today_date:
-            acct = self.gateway.get_account_info()
-            eq   = acct["equity"] if acct else self.start_equity
+            try:
+                acct = self.gateway.get_account_info() if self.gateway else None
+                eq = float(acct.get("equity")) if acct else 0.0
+            except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+                logger.critical(
+                    "[RISK GATE] Daily reset deferred; account equity unavailable: %s", exc
+                )
+                return False
+
+            if not math.isfinite(eq) or eq <= 0:
+                logger.critical(
+                    "[RISK GATE] Daily reset deferred; valid account equity is required."
+                )
+                return False
+
             self.init_daily(eq)
             self._alert(f"New trading day started. Equity: ${eq:.2f}")
+        return True
 
     # ── LAYER 1: Daily Drawdown Kill Switch ───────────────────
 
