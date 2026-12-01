@@ -2056,7 +2056,7 @@ async def main_loop():
                         pass
                     logger.info(
                         f"[CANDLE_TRACE] symbol={sym} closed_candle_time={_closed_ct} "
-                        f"forming_candle_time=NONE pattern={decision.pattern} 
+                        f"forming_candle_time=NONE pattern={decision.pattern} "
                         f"pattern_direction={getattr(decision, 'pattern_direction', 'NA')} "
                         f"decision_direction={decision.direction} action={decision.action}"
                     )
