@@ -74,6 +74,18 @@ class TestDemoRiskGates(unittest.TestCase):
                 self.assertFalse(self.risk.force_unlock())
                 self.assertTrue(os.path.exists(lockfile))
 
+    def test_manual_stop_persists_and_cannot_be_resumed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            lockfile = os.path.join(temp_dir, "lockfile.json")
+            with patch.object(risk_manager_module, "LOCKFILE", lockfile):
+                self.assertTrue(self.risk.manual_stop_today())
+                with open(lockfile, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.assertEqual(data["reason"], "manual_stop")
+                self.assertTrue(self.risk.is_locked())
+                self.assertFalse(self.risk.manual_resume())
+                self.assertTrue(os.path.exists(lockfile))
+
 
 if __name__ == "__main__":
     unittest.main()
