@@ -224,6 +224,11 @@ class PatternBacktestEngine:
             ask = current_price + (self.spread_pts * self.point) / 2.0
             bid = current_price - (self.spread_pts * self.point) / 2.0
             entry_price = ask if trigger.direction == "BUY" else bid
+            if not self._valid_price_geometry(
+                trigger.direction, entry_price, sl_price, tp_price
+            ):
+                no_trade_reasons["invalid_price_levels"] += 1
+                continue
 
             if (self.contract_size is None
                     or not math.isfinite(float(self.contract_size))
