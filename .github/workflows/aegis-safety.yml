@@ -50,4 +50,5 @@ jobs:
             Aegis_Gold/tests/test_free_llm_analyst.py \
             Aegis_Gold/tests/test_pattern_backtest.py \
             Aegis_Gold/tests/test_ev_decision_engine.py \
-            Aegis_Gold/tests/test_walk_forward_validator.py
+            Aegis_Gold/tests/test_walk_forward_validator.py \
+            Aegis_Gold/tests/test_pattern_outcome_tracker.py
