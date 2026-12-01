@@ -161,3 +161,26 @@ class TestEVEngineAndAssertions(unittest.TestCase):
                 probability_evidence_id="TEST_ONLY_CALIBRATED_OOS",
             )
             self.assertFalse(res.approved)
+
+
+    def test_ev_rejects_reversed_buy_and_sell_stops(self):
+        common = {
+            "win_prob": 0.65,
+            "symbol": "XAUUSD",
+            "lot_size": 0.01,
+            "spread_pts": 15.0,
+            "point": 0.01,
+            "slippage_pts": 5.0,
+            "contract_size": 100,
+            "probability_evidence_id": "TEST_ONLY_CALIBRATED_OOS",
+        }
+        reversed_buy = self.ev_engine.evaluate_ev(
+            direction="BUY", entry_price=2015.0,
+            sl_price=2020.0, tp_price=2035.0, **common
+        )
+        reversed_sell = self.ev_engine.evaluate_ev(
+            direction="SELL", entry_price=2015.0,
+            sl_price=2010.0, tp_price=1995.0, **common
+        )
+        self.assertFalse(reversed_buy.approved)
+        self.assertFalse(reversed_sell.approved)
