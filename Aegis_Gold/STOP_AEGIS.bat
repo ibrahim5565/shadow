@@ -6,7 +6,7 @@ echo AEGIS-GOLD - TARGETED EMERGENCY STOP
 echo.
 cd /d "%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$root = [IO.Path]::GetFullPath((Get-Location).Path).TrimEnd('\'); " ^
+  "$root = [IO.Path]::GetFullPath((Get-Location).Path).TrimEnd([char]92); " ^
   "$procs = Get-CimInstance Win32_Process | Where-Object { " ^
   "$_.Name -in @('python.exe','pythonw.exe') -and $_.CommandLine -and " ^
   "$_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and " ^
