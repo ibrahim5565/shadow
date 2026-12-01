@@ -7,12 +7,28 @@ sl_pts <= 0 is passed.
 """
 
 import sys
+import types
 import unittest
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
+# The request-builder tests do not connect to MT5. Provide only the constants
+# and read-only symbol lookup needed when the MetaTrader5 package is absent
+# (for example, on the Linux CI runner).
+try:
+    import MetaTrader5  # noqa: F401
+except ImportError:
+    mt5_stub = types.ModuleType("MetaTrader5")
+    mt5_stub.TRADE_ACTION_DEAL = 1
+    mt5_stub.ORDER_TYPE_BUY = 0
+    mt5_stub.ORDER_TYPE_SELL = 1
+    mt5_stub.ORDER_FILLING_FOK = 0
+    mt5_stub.symbol_info = lambda _symbol: None
+    sys.modules["MetaTrader5"] = mt5_stub
+
+from modules import mt5_gateway as gateway_module
 from modules.mt5_gateway import MT5Gateway
 
 
@@ -48,7 +64,9 @@ class TestSLEnforcement(unittest.TestCase):
             symbol="XAUUSD", direction="SELL", lot=0.01, tp_pts=350, sl_pts=0, price=2000.00, type_filling=1
         )
         self.assertNotEqual(req["sl"], 0.0, "SELL SL must not be 0.0")
+        self.assertEqual(req["type"], gateway_module.mt5.ORDER_TYPE_SELL)
         self.assertEqual(req["sl"], 2001.50, "SELL SL at 2000.00 with 150pt floor should be 2001.50")
+        self.assertEqual(req["tp"], 1996.50, "SELL TP must be below the 2000.00 entry")
 
     def test_valid_sl_pts_preserved(self):
         """Explicit valid sl_pts (e.g. 200pts) should be preserved."""
