@@ -27,6 +27,8 @@ except ImportError:
     mt5_stub.ORDER_TYPE_SELL = 1
     mt5_stub.ORDER_FILLING_FOK = 0
     mt5_stub.ORDER_TIME_GTC = 0
+    mt5_stub.TRADE_RETCODE_DONE = 10009
+    mt5_stub.TRADE_RETCODE_DONE_PARTIAL = 10010
     mt5_stub.symbol_info = lambda _symbol: None
     sys.modules["MetaTrader5"] = mt5_stub
 
@@ -124,6 +126,14 @@ class TestSLEnforcement(unittest.TestCase):
             self.gateway.build_order_request(
                 "XAUUSD", "HOLD", 0.01, 350, 150, 2000.0, type_filling=1
             )
+
+    def test_full_and_partial_fills_are_both_tracked_as_accepted(self):
+        done = getattr(gateway_module.mt5, "TRADE_RETCODE_DONE", 10009)
+        partial = getattr(gateway_module.mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
+        self.assertTrue(self.gateway._order_result_accepted(types.SimpleNamespace(retcode=done)))
+        self.assertTrue(self.gateway._order_result_accepted(types.SimpleNamespace(retcode=partial)))
+        self.assertFalse(self.gateway._order_result_accepted(types.SimpleNamespace(retcode=10006)))
+        self.assertFalse(self.gateway._order_result_accepted(None))
 
 
 if __name__ == "__main__":
