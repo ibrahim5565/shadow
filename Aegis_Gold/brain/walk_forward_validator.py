@@ -1,7 +1,7 @@
 import math
 import numpy as np
 import random
-from typing import List, Tuple, Dict
+from typing import Any, List, Tuple, Dict
 
 class PurgedWalkForwardCV:
     """
