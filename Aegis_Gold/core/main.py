@@ -1437,7 +1437,7 @@ async def main_loop():
     telegram.on_pause   = lambda: setattr(risk, 'manual_pause', True)
     telegram.on_resume  = risk.manual_resume
     telegram.on_close_all = gateway.close_all_positions
-    telegram.on_stop_today = lambda: setattr(risk, 'stop_today', True)
+    telegram.on_stop_today = risk.manual_stop_today
     telegram.get_status = lambda: get_custom_status_report(gateway, risk)
     telegram.get_equity = lambda: f"Equity: ${shared_state['equity']:.2f}"
     telegram.get_session_info = lambda: f"Session: {shared_state['session']} | AI: {'ON' if ai_supervisor.enabled else 'OFF'}"
