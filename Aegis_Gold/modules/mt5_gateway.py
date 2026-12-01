@@ -75,6 +75,23 @@ class MT5Gateway:
             return False
         return True
 
+    def _normalize_close_volume(self, requested_volume: float, position_volume: float, volume_step: float) -> float:
+        """Floor a partial-close request to broker step without exceeding the request or position."""
+        try:
+            requested = float(requested_volume)
+            available = float(position_volume)
+            step = float(volume_step)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Partial-close volumes must be numeric") from exc
+        if not all(math.isfinite(value) and value > 0 for value in (requested, available, step)):
+            raise ValueError("Partial-close volumes and broker step must be finite and positive")
+        bounded = min(requested, available)
+        steps = math.floor((bounded + 1e-12) / step)
+        normalized = round(steps * step, 8)
+        if normalized <= 0 or normalized > bounded + 1e-12:
+            raise ValueError("Partial-close volume is below broker minimum step or exceeds requested amount")
+        return normalized
+
     def _order_result_accepted(self, result) -> bool:
         """Return True for fully or partially executed MT5 trade requests."""
         if result is None:
@@ -855,13 +872,14 @@ class MT5Gateway:
             
             price = tick.bid if position.type == mt5.ORDER_TYPE_BUY else tick.ask
             
-            # Ensure volume is rounded to broker volume step
+            # Floor partial-close volume to the broker step. Never round up
+            # above the caller's requested amount or the remaining position.
             vol_step = data.get("lot_step", 0.01)
-            volume = round(round(volume / vol_step) * vol_step, 2)
-            
-            # Safeguard volume to not exceed current position volume
-            if volume >= position.volume:
-                volume = position.volume
+            try:
+                volume = self._normalize_close_volume(volume, position.volume, vol_step)
+            except ValueError as exc:
+                logger.warning("[PARTIAL CLOSE BLOCKED] %s", exc)
+                return None
             
             request = {
                 "action": mt5.TRADE_ACTION_DEAL,
