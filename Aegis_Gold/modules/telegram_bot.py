@@ -5,6 +5,7 @@ Security-filtered by chat ID.
 """
 
 import logging
+import math
 import threading
 import time
 import csv
@@ -214,6 +215,18 @@ class TelegramBot:
         sym_display = symbol or getattr(result, 'symbol', 'XAUUSD')
         
         pattern_tier = getattr(decision, 'pattern_tier', 'scalp')
+        try:
+            filled_lot = float(getattr(result, "volume", 0.0) or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            filled_lot = 0.0
+        if math.isfinite(filled_lot) and filled_lot > 0:
+            lot_display = f"{filled_lot:g}"
+        elif getattr(result, "retcode", None) == getattr(
+            __import__("MetaTrader5"), "TRADE_RETCODE_DONE_PARTIAL", 10010
+        ):
+            lot_display = "UNKNOWN (partial fill; reconcile in MT5)"
+        else:
+            lot_display = f"{decision.lot:g} (requested; fill volume unavailable)"
 
         text = (
             f"🚀 <b>[{mode}] [{pattern_tier.upper()}] {technique} TRADE OPENED</b>\n"
@@ -224,7 +237,7 @@ class TelegramBot:
             f"─────────────────────────\n"
             f"Entry        : <code>{result.price:.5f}</code>\n"
             f"TP           : {decision.tp_points}pts\n"
-            f"Lot Size     : {decision.lot}\n"
+            f"Lot Size     : {lot_display}\n"
             f"─────────────────────────\n"
             f"Pattern Tier : <b>{pattern_tier.upper()}</b>\n"
             f"Pattern      : {pattern}\n"
