@@ -14,7 +14,7 @@ class TestTelegramSafeControls(unittest.TestCase):
         self.bot = TelegramBot.__new__(TelegramBot)
         self.messages = []
         self.bot.send = self.messages.append
-        self.bot.on_resume = lambda: None
+        self.bot.on_resume = lambda: True
         self.bot.on_close_all = lambda: {
             "requested": 2,
             "accepted": 0,
@@ -27,6 +27,12 @@ class TestTelegramSafeControls(unittest.TestCase):
         self.bot._cmd_start_bot([])
         self.assertIn("HARD-DISABLED", self.messages[-1])
         self.assertNotIn("Trading ENABLED", self.messages[-1])
+
+    def test_resume_reports_blocked_when_risk_manager_refuses(self):
+        self.bot.on_resume = lambda: False
+        self.bot._cmd_start_bot([])
+        self.assertIn("Resume was not confirmed", self.messages[-1])
+        self.assertIn("HARD-DISABLED", self.messages[-1])
 
     def test_close_all_reports_acceptance_not_confirmed_closure(self):
         self.bot._cmd_close_all([])
