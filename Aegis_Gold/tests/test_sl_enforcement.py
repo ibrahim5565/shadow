@@ -25,6 +25,7 @@ except ImportError:
     mt5_stub.ORDER_TYPE_BUY = 0
     mt5_stub.ORDER_TYPE_SELL = 1
     mt5_stub.ORDER_FILLING_FOK = 0
+    mt5_stub.ORDER_TIME_GTC = 0
     mt5_stub.symbol_info = lambda _symbol: None
     sys.modules["MetaTrader5"] = mt5_stub
 
