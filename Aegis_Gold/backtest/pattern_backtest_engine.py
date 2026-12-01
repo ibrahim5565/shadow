@@ -27,7 +27,7 @@ import os
 import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -79,6 +79,7 @@ class PatternBacktestEngine:
         slippage_pts: float = 10.0,
         point: float = 0.01,
         initial_balance: float = 10000.0,
+        win_probability_provider: Optional[Callable[..., float]] = None,
     ):
         self.symbol = symbol
         self.lot_size = lot_size
@@ -86,6 +87,9 @@ class PatternBacktestEngine:
         self.slippage_pts = slippage_pts
         self.point = point
         self.initial_balance = initial_balance
+        # Must be a point-in-time calibrator trained only on data before the
+        # evaluated decision. Raw consensus scores are not probabilities.
+        self.win_probability_provider = win_probability_provider
 
         self.trigger_engine = RealTimeEntryTriggerEngine()
         self.chase_detector = EntryChaseDetector()
@@ -112,6 +116,7 @@ class PatternBacktestEngine:
             "engine_veto": 0,
             "negative_ev": 0,
             "assertion_fail": 0,
+            "uncalibrated_probability": 0,
         }
 
         equity = self.initial_balance
@@ -198,7 +203,16 @@ class PatternBacktestEngine:
             bid = current_price - (self.spread_pts * self.point) / 2.0
             entry_price = ask if trigger.direction == "BUY" else bid
 
-            win_prob = max(0.55, consensus.model_consensus / 100.0)
+            win_prob = self._get_calibrated_win_probability(
+                consensus=consensus,
+                snapshot=snapshot,
+                trigger=trigger,
+                decision_time=now,
+            )
+            if win_prob is None:
+                no_trade_reasons["uncalibrated_probability"] += 1
+                continue
+
             ev_res = self.ev_engine.evaluate_ev(
                 direction=trigger.direction,
                 entry_price=entry_price,
@@ -252,6 +266,33 @@ class PatternBacktestEngine:
                 active_setup = None
 
         return self._build_pattern_report(trade_outcomes, no_trade_reasons, self.initial_balance, equity)
+
+    def _get_calibrated_win_probability(
+        self,
+        consensus: UnifiedDecision,
+        snapshot: FrozenDecisionSnapshot,
+        trigger: EntryTrigger,
+        decision_time: datetime,
+    ) -> Optional[float]:
+        """Return only a point-in-time calibrated probability, never a consensus score."""
+        if not callable(self.win_probability_provider):
+            return None
+        try:
+            value = float(self.win_probability_provider(
+                consensus=consensus,
+                snapshot=snapshot,
+                trigger=trigger,
+                decision_time=decision_time,
+                symbol=self.symbol,
+            ))
+        except (TypeError, ValueError, OverflowError, ArithmeticError):
+            return None
+        except Exception as exc:
+            logger.warning("[PATTERN BACKTEST] Probability calibration unavailable: %s", exc)
+            return None
+        if not math.isfinite(value) or not 0.0 < value < 1.0:
+            return None
+        return value
 
     def _simulate_pattern_outcome(
         self,
