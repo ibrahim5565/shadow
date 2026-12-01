@@ -115,28 +115,25 @@ def test_forming_bar_mutation_does_not_change_signal():
     assert abs(entry_base.entry_price - entry_wild.entry_price) < 1e-9
 
 
-def test_twenty_iterations_one_candle_gives_one_trade():
+def test_repeated_signal_without_oos_edge_never_authorizes():
     _reset_caches()
     closed = _closed_bars()
     arr = _ndarray_with_forming(closed)
     risk = _permissive_risk()
     account = {"equity": 10000.0, "balance": 10000.0}
 
-    actions, reasons = [], []
-    for _ in range(20):
-        dec = _decide_impl([], arr, account, risk, "LONDON", 15.0, 0.01,
-                           "XAUUSD")
-        actions.append(dec.action)
-        reasons.append(dec.reason)
+    decisions = [
+        _decide_impl([], arr, account, risk, "LONDON", 15.0, 0.01, "XAUUSD")
+        for _ in range(20)
+    ]
 
-    assert actions[0] == "TRADE", reasons[0]
-    assert actions.count("TRADE") == 1
-    assert actions.count("WAIT") == 19
-    for reason in reasons[1:]:
-        assert reason == "CANDLE_ALREADY_PROCESSED", reason
+    assert all(dec.action == "WAIT" for dec in decisions)
+    assert all("WAIT_NO_EDGE_EVIDENCE" in dec.reason for dec in decisions)
+    assert _decide_impl._traded_candles == {}
+    _reset_caches()
 
 
-def test_next_candle_can_trade_again():
+def test_new_closed_candle_is_timestamped_separately_even_while_edge_is_missing():
     _reset_caches()
     closed = _closed_bars()
     risk = _permissive_risk()
@@ -144,12 +141,10 @@ def test_next_candle_can_trade_again():
 
     first = _decide_impl([], _ndarray_with_forming(closed), account, risk,
                          "LONDON", 15.0, 0.01, "XAUUSD")
-    assert first.action == "TRADE"
+    assert first.action == "WAIT"
+    assert first.signal_timestamp == closed[-1][0]
 
     # Advance one candle: old forming bar becomes closed, new forming bar.
-    # Keep the engulfing shape on the new closed bar [-2] so the pattern
-    # persists; the clock advances one full M5 step (+300s) so the dedup
-    # key is a fresh timestamp.
     advanced = list(closed)[:-2] + [
         (closed[-1][0], 2510.0, 2512.0, 2498.0, 2500.0, 10, 30, 0),
         (closed[-1][0] + 300, 2496.0, 2516.0, 2494.0, 2514.0, 10, 30, 0),
@@ -157,7 +152,9 @@ def test_next_candle_can_trade_again():
     ]
     second = _decide_impl([], np.array(advanced, dtype=MT5_DTYPE), account,
                           risk, "LONDON", 15.0, 0.01, "XAUUSD")
-    assert second.action == "TRADE", second.reason
+    assert second.action == "WAIT", second.reason
+    assert second.signal_timestamp == closed[-1][0] + 300
+    assert "WAIT_NO_EDGE_EVIDENCE" in second.reason
     _reset_caches()
 
 
