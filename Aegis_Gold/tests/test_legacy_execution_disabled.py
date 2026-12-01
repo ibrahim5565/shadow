@@ -60,6 +60,8 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         monitor = (PROJECT_ROOT / "brain" / "naked_position_monitor.py").read_text(encoding="utf-8")
         main = (PROJECT_ROOT / "core" / "main.py").read_text(encoding="utf-8")
         self.assertNotIn("order_send", monitor)
+        self.assertNotIn("mt5.positions_get(", monitor)
+        self.assertIn("gateway.get_open_positions()", monitor)
         self.assertIn("gateway.modify_sl(", monitor)
         self.assertIn("gateway.close_position(", monitor)
         self.assertIn("check_and_protect_open_positions(gateway, telegram)", main)
