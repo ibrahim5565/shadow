@@ -141,6 +141,18 @@ class TestSLEnforcement(unittest.TestCase):
         self.assertFalse(self.gateway._owns_position(types.SimpleNamespace(ticket=2, magic=magic + 1)))
         self.assertFalse(self.gateway._owns_position(types.SimpleNamespace(ticket=3)))
 
+    def test_partial_close_volume_is_floored_without_rounding_up(self):
+        self.assertEqual(self.gateway._normalize_close_volume(0.015, 0.10, 0.01), 0.01)
+        self.assertEqual(self.gateway._normalize_close_volume(0.02, 0.015, 0.01), 0.01)
+
+    def test_partial_close_volume_below_broker_step_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.gateway._normalize_close_volume(0.005, 0.10, 0.01)
+
+    def test_partial_close_rejects_nonfinite_volume(self):
+        with self.assertRaises(ValueError):
+            self.gateway._normalize_close_volume(math.nan, 0.10, 0.01)
+
 
 if __name__ == "__main__":
     unittest.main()
