@@ -39,4 +39,5 @@ jobs:
             Aegis_Gold/tests/test_pattern_audit_no_lookahead.py \
             Aegis_Gold/tests/test_pattern_audit_wait_confidence_zero.py \
             Aegis_Gold/tests/test_wait_confidence_invariant.py \
-            Aegis_Gold/tests/test_legacy_execution_disabled.py
+            Aegis_Gold/tests/test_legacy_execution_disabled.py \
+            Aegis_Gold/tests/test_sl_enforcement.py
