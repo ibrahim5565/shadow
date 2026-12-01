@@ -130,8 +130,7 @@ class LLMTradingAnalyst:
             except Exception as e:
                 logger.debug(f"[LLM ANALYST] Local llama-server failed: {e}")
 
-        # No Anthropic, Gemini, or OpenAI network fallback. This project is
-        # configured for a fully free/offline workflow.
+        # No paid remote-provider fallback; this project is local/offline only.
         # 5. Deterministic Local Rule Consensus Fallback (100% resilient offline baseline)
         logger.warning("[LLM ANALYST] Serving Offline Deterministic Rule Consensus Fallback.")
         return self._consensus_fallback(quant_signals, performance_context, market_microstructure, structure_context, risk_state)
