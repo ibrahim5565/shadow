@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime as RealDateTime
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -73,6 +74,47 @@ class TestDemoRiskGates(unittest.TestCase):
                 self.assertTrue(self.risk.stop_today)
                 self.assertFalse(self.risk.force_unlock())
                 self.assertTrue(os.path.exists(lockfile))
+
+    def test_daily_reset_is_deferred_when_account_info_is_missing(self):
+        class FixedDateTime(RealDateTime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 1, tzinfo=tz)
+
+        self.risk.today_date = "2026-11-30"
+        self.risk.start_equity = 10000.0
+        self.gateway.get_account_info.return_value = None
+        with patch.object(risk_manager_module, "datetime", FixedDateTime):
+            self.assertFalse(self.risk.check_daily_reset())
+        self.assertEqual(self.risk.today_date, "2026-11-30")
+        self.assertEqual(self.risk.start_equity, 10000.0)
+
+    def test_daily_reset_is_deferred_when_equity_is_invalid(self):
+        class FixedDateTime(RealDateTime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 1, tzinfo=tz)
+
+        self.risk.today_date = "2026-11-30"
+        self.risk.start_equity = 10000.0
+        self.gateway.get_account_info.return_value = {"equity": float("nan")}
+        with patch.object(risk_manager_module, "datetime", FixedDateTime):
+            self.assertFalse(self.risk.check_daily_reset())
+        self.assertEqual(self.risk.today_date, "2026-11-30")
+        self.assertEqual(self.risk.start_equity, 10000.0)
+
+    def test_daily_reset_uses_fresh_valid_equity(self):
+        class FixedDateTime(RealDateTime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 1, tzinfo=tz)
+
+        self.risk.today_date = "2026-11-30"
+        self.gateway.get_account_info.return_value = {"equity": 9876.5}
+        with patch.object(risk_manager_module, "datetime", FixedDateTime):
+            self.assertTrue(self.risk.check_daily_reset())
+        self.assertEqual(self.risk.today_date, "2026-12-01")
+        self.assertEqual(self.risk.start_equity, 9876.5)
 
     def test_manual_stop_persists_and_cannot_be_resumed(self):
         with tempfile.TemporaryDirectory() as temp_dir:
