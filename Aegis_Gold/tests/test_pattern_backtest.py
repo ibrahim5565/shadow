@@ -61,20 +61,44 @@ class TestPatternBacktestProbabilityCalibration(unittest.TestCase):
 
     def test_calibrated_probability_provider_is_used(self):
         engine = PatternBacktestEngine(
-            win_probability_provider=lambda **kwargs: 0.63
+            win_probability_provider=lambda **kwargs: {
+                "probability": 0.63,
+                "evidence_id": "TEST_ONLY_CALIBRATION",
+            },
+            contract_size=100,
         )
         result = engine._get_calibrated_win_probability(
             SimpleNamespace(model_consensus=10.0), object(), object(),
             datetime(2026, 1, 1, tzinfo=timezone.utc),
         )
-        self.assertEqual(result, 0.63)
+        self.assertEqual(result, (0.63, "TEST_ONLY_CALIBRATION"))
 
     def test_invalid_calibrated_probability_fails_closed(self):
         for invalid in (0.0, 1.0, -0.2, 1.2, float("nan"), float("inf")):
             engine = PatternBacktestEngine(
-                win_probability_provider=lambda **kwargs: invalid
+                win_probability_provider=lambda **kwargs: {
+                    "probability": invalid,
+                    "evidence_id": "TEST_ONLY_CALIBRATION",
+                },
+                contract_size=100,
             )
             self.assertIsNone(engine._get_calibrated_win_probability(
                 object(), object(), object(),
                 datetime(2026, 1, 1, tzinfo=timezone.utc),
             ))
+
+
+    def test_probability_provider_must_return_evidence_identifier(self):
+        engine = PatternBacktestEngine(
+            win_probability_provider=lambda **kwargs: {"probability": 0.63},
+            contract_size=100,
+        )
+        self.assertIsNone(engine._get_calibrated_win_probability(
+            object(), object(), object(),
+            datetime(2026, 1, 1, tzinfo=timezone.utc),
+        ))
+
+    def test_invalid_contract_size_is_unavailable(self):
+        for value in (None, 0.0, -1.0, float("nan"), float("inf"), "invalid"):
+            engine = PatternBacktestEngine(contract_size=value)
+            self.assertIsNone(engine.contract_size)
