@@ -481,7 +481,8 @@ def _estimate_spread_cost(symbol: str, spread_pts: float, point: float, lot: flo
 def _attach_authorization(decision, symbol: str, candles_m5, spread: float, point: float,
                           risk_mgr, lot: float, macro_bias: str = "NEUTRAL",
                           source_path: str = "PATH_1", signal_type: str = "SMC_STRUCTURAL",
-                          anti_duplicate_engine=None) -> Decision:
+                          anti_duplicate_engine=None, session: str = "LONDON",
+                          current_equity: float = 0.0) -> Decision:
     """
     v6.0 canonical authorization builder.
     Converts a raw TRADE Decision from any path into one carrying a valid
@@ -554,6 +555,8 @@ def _attach_authorization(decision, symbol: str, candles_m5, spread: float, poin
             spread_pts=spread,
             point=point,
             anti_duplicate_engine=anti_duplicate_engine,
+            session=session,
+            current_equity=current_equity,
         )
 
         if auth is not None and auth.authorized:
@@ -839,46 +842,63 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
         True
     ))
 
-    risk_approved = True
-    risk_rejection_reason = ""
+    risk_approved = False
+    risk_rejection_reason = "RISK_MANAGER_UNAVAILABLE"
     try:
+        equity_now = float(account.get("equity")) if isinstance(account, dict) else float("nan")
+        if (risk_mgr is None or not math.isfinite(equity_now) or equity_now <= 0
+                or not math.isfinite(float(spread)) or float(spread) <= 0
+                or not math.isfinite(float(point)) or float(point) <= 0):
+            raise ValueError("risk manager, positive equity, observed spread and point are required")
+
         fake_struct = type("S", (), {
-            "sl_distance": int(abs(pat_entry.entry_price - pat_entry.stop_loss) / point) if point > 0 else 150,
+            "sl_distance": int(abs(pat_entry.entry_price - pat_entry.stop_loss) / point),
             "position": "PATTERN_ZONE",
             "preferred_direction": pattern_dir,
             "confluence_score": int(pat_entry.confidence),
         })()
         risk_eval = evaluate_risk(account, fake_struct, candles_m5, risk_mgr, session, spread)
-        risk_approved = getattr(risk_eval, "approved", True)
+        risk_approved = getattr(risk_eval, "approved", False) is True
         risk_rejection_reason = getattr(risk_eval, "rejection_reason", "")
+        if not risk_approved and not risk_rejection_reason:
+            risk_rejection_reason = "Risk evaluation did not approve"
+
+        can_trade_fn = getattr(risk_mgr, "can_trade", None)
+        if risk_approved and not callable(can_trade_fn):
+            risk_approved = False
+            risk_rejection_reason = "RiskManager.can_trade unavailable"
+        if risk_approved:
+            can_t = can_trade_fn(session, symbol=symbol, direction=pattern_dir,
+                                 current_equity=equity_now)
+            if can_t is not True:
+                risk_approved = False
+                risk_rejection_reason = "RiskManager.can_trade did not approve"
+
+        daily_loss_fn = getattr(risk_mgr, "is_daily_loss_limit_reached", None)
+        if risk_approved and not callable(daily_loss_fn):
+            risk_approved = False
+            risk_rejection_reason = "Daily-loss circuit breaker unavailable"
+        if risk_approved:
+            limit_hit = daily_loss_fn(equity_now)
+            if limit_hit is not False:
+                risk_approved = False
+                risk_rejection_reason = "DAILY_LOSS_LIMIT_REACHED_OR_UNAVAILABLE"
     except Exception as _re_err:
-        logger.warning(f"[{symbol}] Risk eval error: {_re_err}")
-
-    # Risk manager can_trade check
-    if risk_approved and hasattr(risk_mgr, "can_trade") and callable(getattr(risk_mgr, "can_trade")):
-        try:
-            can_t = risk_mgr.can_trade(session, symbol=symbol, current_equity=account.get("equity", 10000.0))
-            if can_t is False:
-                risk_approved = False
-                risk_rejection_reason = "RiskManager.can_trade returned False"
-        except Exception:
-            pass
-
-    # Hard daily loss circuit breaker
-    if risk_approved and hasattr(risk_mgr, "is_daily_loss_limit_reached") and callable(getattr(risk_mgr, "is_daily_loss_limit_reached")):
-        try:
-            limit_hit = risk_mgr.is_daily_loss_limit_reached(account.get("equity", 10000.0))
-            if limit_hit is True:
-                risk_approved = False
-                risk_rejection_reason = "DAILY_LOSS_LIMIT_REACHED"
-        except Exception:
-            pass
-
-    # Spread safety check
-    max_spread = getattr(cfg, "MAX_SPREAD_POINTS", 35.0)
-    if risk_approved and spread > max_spread:
         risk_approved = False
-        risk_rejection_reason = f"SPREAD_TOO_HIGH ({spread:.1f} > {max_spread:.1f})"
+        risk_rejection_reason = f"RISK_CHECK_ERROR: {_re_err}"
+        logger.error(f"[{symbol}] Risk evaluation failed; blocking candidate: {_re_err}")
+
+    # Spread safety check: unknown/invalid spread is a block, not a free market.
+    max_spread = getattr(cfg, "MAX_SPREAD_POINTS", 35.0)
+    try:
+        spread_value = float(spread)
+        spread_ok = math.isfinite(spread_value) and 0 < spread_value <= float(max_spread)
+    except (TypeError, ValueError, OverflowError):
+        spread_ok = False
+        spread_value = float("nan")
+    if risk_approved and not spread_ok:
+        risk_approved = False
+        risk_rejection_reason = f"SPREAD_INVALID_OR_TOO_HIGH ({spread_value} > {max_spread})"
 
     if not risk_approved:
         thoughts.append(_build_thought("RISK_GATE", f"Risk blocked: {risk_rejection_reason}", False))
@@ -968,7 +988,9 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
     # Attach canonical authorization
     decision = _attach_authorization(
         decision, symbol, candles_m5, spread, point, risk_mgr, lot,
-        source_path="PATH_PATTERN", signal_type=pat_entry.pattern_name.upper().replace(" ", "_")
+        source_path="PATH_PATTERN", signal_type=pat_entry.pattern_name.upper().replace(" ", "_"),
+        session=session,
+        current_equity=float(account.get("equity")) if isinstance(account, dict) and account.get("equity") is not None else 0.0,
     )
 
     # Mark candle as TRADED only when TRADE decision is created (Requirement 8)
