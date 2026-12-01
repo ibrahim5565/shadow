@@ -159,3 +159,23 @@ def test_next_candle_can_trade_again():
                           risk, "LONDON", 15.0, 0.01, "XAUUSD")
     assert second.action == "TRADE", second.reason
     _reset_caches()
+
+
+def test_decide_impl_uses_latest_bar_when_gateway_supplies_closed_only_data():
+    """Production gateway starts at MT5 shift 1; its final row is already closed."""
+    _reset_caches()
+    closed = _closed_bars()
+    closed_only = np.array(closed, dtype=MT5_DTYPE)
+    risk = _permissive_risk()
+    account = {"equity": 10000.0, "balance": 10000.0}
+
+    decision = _decide_impl(
+        [], closed_only, account, risk, "LONDON", 15.0, 0.01,
+        "XAUUSD", candles_are_closed=True,
+    )
+
+    assert decision.action == "TRADE", decision.reason
+    assert decision.direction == "BUY"
+    assert "ENGULFING" in decision.pattern.upper()
+    assert f"XAUUSD_{closed[-1][0]}" in _decide_impl._analyzed_candles
+    _reset_caches()
