@@ -12,6 +12,7 @@ import sys
 import os
 import unittest
 import math
+from types import SimpleNamespace
 from datetime import datetime, timezone, timedelta
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -46,3 +47,34 @@ class TestPatternBacktest(unittest.TestCase):
         self.assertIn("win_rate", res)
         self.assertIn("profit_factor", res)
         self.assertIn("pattern_matrix", res)
+
+
+class TestPatternBacktestProbabilityCalibration(unittest.TestCase):
+
+    def test_uncalibrated_consensus_score_is_not_used_as_win_probability(self):
+        engine = PatternBacktestEngine()
+        consensus = SimpleNamespace(model_consensus=99.0)
+        self.assertIsNone(engine._get_calibrated_win_probability(
+            consensus, object(), object(),
+            datetime(2026, 1, 1, tzinfo=timezone.utc),
+        ))
+
+    def test_calibrated_probability_provider_is_used(self):
+        engine = PatternBacktestEngine(
+            win_probability_provider=lambda **kwargs: 0.63
+        )
+        result = engine._get_calibrated_win_probability(
+            SimpleNamespace(model_consensus=10.0), object(), object(),
+            datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
+        self.assertEqual(result, 0.63)
+
+    def test_invalid_calibrated_probability_fails_closed(self):
+        for invalid in (0.0, 1.0, -0.2, 1.2, float("nan"), float("inf")):
+            engine = PatternBacktestEngine(
+                win_probability_provider=lambda **kwargs: invalid
+            )
+            self.assertIsNone(engine._get_calibrated_win_probability(
+                object(), object(), object(),
+                datetime(2026, 1, 1, tzinfo=timezone.utc),
+            ))
