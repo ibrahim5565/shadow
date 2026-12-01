@@ -82,6 +82,25 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         self.assertIn('python "%~dp0start_aegis.py"', start_script)
         self.assertIn('python "%~dp0start_aegis.py"', restart_script)
 
+    def test_self_diagnosis_does_not_exit_or_claim_watchdog_restart(self):
+        main_source = (PROJECT_ROOT / "core" / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(main_source)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "run_self_diagnosis"
+        )
+        exits = [
+            node for node in ast.walk(function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "sys"
+            and node.func.attr == "exit"
+        ]
+        self.assertEqual(exits, [])
+        self.assertNotIn("Restarting process via Watchdog", main_source)
+        self.assertNotIn("Turn AlgoTrading ON", main_source)
+
     def test_execution_is_hard_disabled_in_project_settings(self):
         settings = (PROJECT_ROOT / "config" / "settings.py").read_text(encoding="utf-8")
         self.assertIn("EXECUTION_ENABLED = False", settings)
