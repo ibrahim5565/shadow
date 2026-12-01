@@ -74,7 +74,7 @@ class MT5Gateway:
         return retcode in (done, partial)
 
     def _broker_request_check(self, request: dict, operation: str) -> bool:
-        """Ask the broker to validate the exact request before sending it.""
+        """Ask the broker to validate the exact request before sending it."""
         try:
             checked = mt5.order_check(request)
             if checked is None:
