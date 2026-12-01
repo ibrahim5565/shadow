@@ -30,6 +30,11 @@ class TestWaitConfidenceInvariant(unittest.TestCase):
         decision = Decision(action="WAIT", direction="HOLD")
         self.assertEqual(decision.confidence, 0)
 
+    def test_integrity_gate_zeros_confidence_for_every_wait(self):
+        decision = Decision(action="WAIT", direction="BUY", confidence=82)
+        self.assertTrue(verify_direction_integrity(decision))
+        self.assertEqual(decision.confidence, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
