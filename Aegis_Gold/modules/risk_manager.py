@@ -171,8 +171,8 @@ class RiskManager:
 
     # ── LAYER 3: Lockfile ──────────────────────────────────────
 
-    def _create_lockfile(self) -> bool:
-        data = {"locked_at": time.time(), "reason": "daily_loss_limit"}
+    def _create_lockfile(self, reason: str = "daily_loss_limit") -> bool:
+        data = {"locked_at": time.time(), "reason": reason}
         temp_path = LOCKFILE + ".tmp"
         try:
             os.makedirs(os.path.dirname(LOCKFILE), exist_ok=True)
@@ -183,7 +183,7 @@ class RiskManager:
             os.replace(temp_path, LOCKFILE)
             return True
         except Exception as exc:
-            logger.critical("Failed to persist daily-loss lockfile: %s", exc)
+            logger.critical("Failed to persist %s lockfile: %s", reason, exc)
             try:
                 if os.path.exists(temp_path):
                     os.remove(temp_path)
@@ -213,11 +213,23 @@ class RiskManager:
         logger.critical("[RISK GATE] force_unlock is disabled; daily risk locks require normal expiry/reset")
         return False
 
+    def manual_stop_today(self) -> bool:
+        """Persist a manual stop so a process restart cannot silently resume trading."""
+        self.stop_today = True
+        if not self._create_lockfile(reason="manual_stop"):
+            self._alert(
+                "MANUAL STOP ACTIVE IN MEMORY, BUT PERSISTENCE FAILED. "
+                "Do not restart Aegis until the lockfile issue is resolved."
+            )
+            return False
+        self._alert("MANUAL STOP PERSISTED — trading remains blocked until the risk lock expires")
+        return True
+
     def manual_resume(self):
-        # /resume may clear a manual/consecutive-loss pause, but never a daily-loss lock.
+        # /resume may clear a temporary pause, but never a persisted risk lock.
         if self.daily_loss_lock_active or self.is_locked():
             self.stop_today = True
-            self._alert("RESUME BLOCKED — daily-loss risk lock is active and cannot be overridden")
+            self._alert("RESUME BLOCKED — a persisted risk lock is active and cannot be overridden")
             return False
 
         self.is_paused          = False
