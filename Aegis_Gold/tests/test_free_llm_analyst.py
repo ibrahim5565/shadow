@@ -69,3 +69,38 @@ def test_analyze_trade_uses_deterministic_fallback_when_local_server_is_disabled
     finally:
         LLMTradingAnalyst._disabled_providers.clear()
         LLMTradingAnalyst._disabled_providers.update(original)
+
+
+def test_strong_model_agreement_cannot_approve_without_setup_specific_oos_edge():
+    analyst = LLMTradingAnalyst()
+    quant, performance, microstructure, structure, risk = _empty_context()
+    quant["lstm"]["direction"] = 1
+    quant["transformer"]["direction"] = 1
+    quant["rl_agent"]["action"] = "BUY"
+    quant["statistical_model"]["direction"] = 1
+    _, verdict = analyst._consensus_fallback(
+        quant, performance, microstructure, structure, risk
+    )
+    assert verdict["model_agreement_count"] == "4/4"
+    assert verdict["recommendation"] == "reject"
+    assert verdict["reason_code"] == "reason_code_oos_edge_unavailable"
+
+
+def test_setup_edge_requires_at_least_one_hundred_observations():
+    analyst = LLMTradingAnalyst()
+    quant, performance, microstructure, structure, risk = _empty_context()
+    quant["lstm"]["direction"] = 1
+    quant["transformer"]["direction"] = 1
+    quant["rl_agent"]["action"] = "BUY"
+    quant["statistical_model"]["direction"] = 1
+    performance.update({
+        "reason_code_trade_count": 99,
+        "reason_code_historical_win_rate": 60.0,
+        "reason_code_profit_factor": 1.5,
+        "reason_code_ev_per_trade": 0.5,
+    })
+    _, verdict = analyst._consensus_fallback(
+        quant, performance, microstructure, structure, risk
+    )
+    assert verdict["recommendation"] == "reject"
+    assert verdict["reason_code"] == "reason_code_oos_edge_unavailable"
