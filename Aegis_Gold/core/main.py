@@ -966,7 +966,14 @@ def run_self_diagnosis(gateway, risk_mgr, ai_supervisor, telegram) -> str:
         point = sym_info.point if sym_info else 0.00001
         factory = FeatureFactory(point)
         features = factory.extract(ticks, ticks[-1])
-        report.append(f"Session: {features.session} (Allowed: {'✅ YES' if risk_mgr.can_trade(features.session) else '❌ NO'})")
+        diagnostic_equity = float(acct.get("equity", 0.0) or 0.0)
+        session_allowed = risk_mgr.can_trade(
+            features.session,
+            current_equity=diagnostic_equity,
+        )
+        report.append(
+            f"Session: {features.session} (Risk gate: {'✅ PASS' if session_allowed else '❌ BLOCKED'})"
+        )
     else:
         report.append("Session Check: ❌ Could not extract market features")
         
