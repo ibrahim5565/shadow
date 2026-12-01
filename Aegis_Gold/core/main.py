@@ -201,11 +201,17 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
     
     performance_context = {
         "trade_count": 0,
+        # Overall account history is diagnostic only; it is NOT a per-setup
+        # or out-of-sample edge estimate and must not authorize a pattern.
+        "overall_historical_win_rate": None,
+        "overall_profit_factor": None,
+        "overall_ev_per_trade": None,
+        "reason_code_trade_count": 0,
         "reason_code_historical_win_rate": None,
-        "profit_factor": None,
+        "reason_code_profit_factor": None,
+        "reason_code_ev_per_trade": None,
         "current_drawdown_pct": None,
         "recent_sharpe": None,
-        "ev_per_trade": None,
     }
 
     # Populate only values present in the local trade database. No fallback
@@ -232,13 +238,13 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
                 losses = [abs(value) for value in all_profits if value < 0]
                 total = len(all_profits)
                 performance_context["trade_count"] = total
-                performance_context["reason_code_historical_win_rate"] = round(
+                performance_context["overall_historical_win_rate"] = round(
                     (len(wins) / total) * 100.0, 1
                 )
-                performance_context["profit_factor"] = (
+                performance_context["overall_profit_factor"] = (
                     round(sum(wins) / sum(losses), 2) if sum(losses) > 0 else None
                 )
-                performance_context["ev_per_trade"] = round(sum(all_profits) / total, 2)
+                performance_context["overall_ev_per_trade"] = round(sum(all_profits) / total, 2)
     except Exception as perf_err:
         logger.debug("Historical performance context unavailable: %s", perf_err)
 
