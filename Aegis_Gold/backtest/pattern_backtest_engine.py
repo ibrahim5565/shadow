@@ -91,7 +91,14 @@ class PatternBacktestEngine:
         # Must be a point-in-time calibrator trained only on data before the
         # evaluated decision. Raw consensus scores are not probabilities.
         self.win_probability_provider = win_probability_provider
-        self.contract_size = contract_size
+        try:
+            self.contract_size = float(contract_size) if contract_size is not None else None
+        except (TypeError, ValueError, OverflowError):
+            self.contract_size = None
+        if self.contract_size is not None and (
+            not math.isfinite(self.contract_size) or self.contract_size <= 0
+        ):
+            self.contract_size = None
 
         self.trigger_engine = RealTimeEntryTriggerEngine()
         self.chase_detector = EntryChaseDetector()
