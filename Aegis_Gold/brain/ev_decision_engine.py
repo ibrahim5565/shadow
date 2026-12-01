@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Dict, Any, Optional
 
@@ -82,6 +83,10 @@ class EVDecisionEngine:
         slippage_pts: float = 10.0,
         contract_size: Optional[float] = None,
         probability_evidence_id: str = "",
+        probability_sample_size: int = 0,
+        probability_is_out_of_sample: bool = False,
+        probability_training_cutoff: str = "",
+        decision_time: Optional[str] = None,
     ) -> EVResult:
         """
         Evaluates EV for a proposed trade setup after deducting full execution costs.
@@ -96,7 +101,24 @@ class EVDecisionEngine:
             )
         except (TypeError, ValueError, OverflowError):
             numeric_values = ()
-        if (not probability_evidence_id or not numeric_values
+        try:
+            sample_size = int(probability_sample_size)
+            train_cutoff = datetime.fromisoformat(
+                str(probability_training_cutoff).replace("Z", "+00:00")
+            )
+            decision_dt = datetime.fromisoformat(
+                str(decision_time).replace("Z", "+00:00")
+            )
+            time_valid = (
+                train_cutoff.tzinfo is not None
+                and decision_dt.tzinfo is not None
+                and train_cutoff.astimezone(timezone.utc) < decision_dt.astimezone(timezone.utc)
+            )
+        except (TypeError, ValueError, OverflowError):
+            sample_size, time_valid = 0, False
+        if (not probability_evidence_id or sample_size < 100
+                or probability_is_out_of_sample is not True or not time_valid
+                or not numeric_values
                 or not all(math.isfinite(v) for v in numeric_values)
                 or not 0.0 < numeric_values[3] < 1.0
                 or numeric_values[4] <= 0 or numeric_values[5] < 0
