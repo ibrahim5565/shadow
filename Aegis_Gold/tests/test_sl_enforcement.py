@@ -153,6 +153,42 @@ class TestSLEnforcement(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.gateway._normalize_close_volume(math.nan, 0.10, 0.01)
 
+    def _mock_position(self, direction, sl):
+        return types.SimpleNamespace(
+            ticket=123,
+            magic=gateway_module.cfg.MAGIC_NUMBER,
+            symbol="XAUUSD",
+            type=direction,
+            sl=sl,
+            tp=2010.0,
+        )
+
+    def test_modify_sl_rejects_symbol_mismatch(self):
+        position = self._mock_position(gateway_module.mt5.ORDER_TYPE_BUY, 1998.0)
+        with unittest.mock.patch.object(gateway_module.mt5, "positions_get", return_value=[position], create=True):
+            self.assertFalse(self.gateway.modify_sl(123, "EURUSD", 1999.0))
+
+    def test_modify_sl_rejects_nonfinite_price(self):
+        position = self._mock_position(gateway_module.mt5.ORDER_TYPE_BUY, 1998.0)
+        with unittest.mock.patch.object(gateway_module.mt5, "positions_get", return_value=[position], create=True):
+            self.assertFalse(self.gateway.modify_sl(123, "XAUUSD", math.nan))
+
+    def test_modify_sl_cannot_widen_existing_buy_stop(self):
+        position = self._mock_position(gateway_module.mt5.ORDER_TYPE_BUY, 1998.0)
+        with unittest.mock.patch.object(gateway_module.mt5, "positions_get", return_value=[position], create=True):
+            self.assertFalse(self.gateway.modify_sl(123, "XAUUSD", 1997.0))
+
+    def test_modify_sl_cannot_widen_existing_sell_stop(self):
+        position = self._mock_position(gateway_module.mt5.ORDER_TYPE_SELL, 2002.0)
+        with unittest.mock.patch.object(gateway_module.mt5, "positions_get", return_value=[position], create=True):
+            self.assertFalse(self.gateway.modify_sl(123, "XAUUSD", 2003.0))
+
+    def test_modify_tp_rejects_symbol_mismatch_and_nonfinite_price(self):
+        position = self._mock_position(gateway_module.mt5.ORDER_TYPE_BUY, 1998.0)
+        with unittest.mock.patch.object(gateway_module.mt5, "positions_get", return_value=[position], create=True):
+            self.assertFalse(self.gateway.modify_tp(123, "EURUSD", 2020.0))
+            self.assertFalse(self.gateway.modify_tp(123, "XAUUSD", math.inf))
+
 
 if __name__ == "__main__":
     unittest.main()
