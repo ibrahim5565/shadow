@@ -605,6 +605,9 @@ def verify_direction_integrity(decision) -> bool:
     logging a CRITICAL direction-integrity failure) on any violation.
     """
     if getattr(decision, "action", "") != "TRADE":
+        # WAIT/HOLD is not a confidence-bearing signal. Keep any diagnostic
+        # candidate quality in its own fields; final trade confidence is zero.
+        decision.confidence = 0
         return True
 
     pattern_dir = getattr(decision, "pattern_direction", "NA")
@@ -713,7 +716,7 @@ def _extract_candle_time(candle):
 
 def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
                  spread: float, point: float, symbol: str = "XAUUSD",
-                 candles_m1=None) -> Decision:
+                 candles_m1=None, candles_are_closed: bool = False) -> Decision:
     """
     AEGIS GOLD — FINAL ARCHITECTURE: PATTERN-ONLY ENTRY SYSTEM
     
@@ -737,11 +740,19 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
     # ═══════════════════════════════════════════════════════════
     candle_timestamp = None
     try:
-        sig_candle = candles_m5[-2] if (candles_m5 is not None and len(candles_m5) >= 2) else (candles_m5[-1] if candles_m5 is not None and len(candles_m5) > 0 else None)
+        if candles_m5 is not None and len(candles_m5) > 0:
+            # Gateway callers explicitly identify whether the supplied tail
+            # contains a forming bar. copy_rates_from_pos(start_pos=1) is
+            # already closed-only, so its latest supplied bar is [-1].
+            signal_idx = -1 if candles_are_closed or len(candles_m5) < 2 else -2
+            sig_candle = candles_m5[signal_idx]
+        else:
+            signal_idx = -1
+            sig_candle = None
         candle_timestamp = _extract_candle_time(sig_candle)
         if candle_timestamp is None and hasattr(candles_m5, "iloc") and len(candles_m5) > 0:
-            # DataFrame fallback: positional row, "time" column when present.
-            idx = -2 if len(candles_m5) >= 2 else -1
+            # DataFrame fallback: use the same row as the signal candle.
+            idx = signal_idx
             try:
                 candle_timestamp = candles_m5.iloc[idx]["time"] if "time" in candles_m5.columns else idx
             except Exception:
@@ -821,7 +832,9 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
     # ═══════════════════════════════════════════════════════════
     # 1. AUTHORITATIVE PATTERN ENTRY SIGNAL (Requirements 1, 2, 3, 9, 14, 15)
     # ═══════════════════════════════════════════════════════════
-    pattern_dir, pat_entry = get_pattern_entry_signal(candles_m5, point=point, symbol=symbol)
+    pattern_dir, pat_entry = get_pattern_entry_signal(
+        candles_m5, point=point, symbol=symbol, is_closed_only=candles_are_closed
+    )
 
     if pattern_dir == "HOLD":
         thoughts.append(_build_thought(
@@ -920,7 +933,7 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
             action="WAIT",
             direction=pattern_dir,  # Direction preserved for diagnostics! (Requirement 13)
             pattern_direction=pattern_dir,  # authoritative direction recorded even on block
-            confidence=int(pat_entry.confidence),
+            confidence=0,
             reason=f"RISK_BLOCKED | {risk_rejection_reason}",
             mode="RISK_BLOCKED",
             thought_log=thoughts,
@@ -1068,7 +1081,8 @@ def get_rl_agent_challenger():
 
 def decide(ticks=None, candles_m5=None, account: dict = None, risk_mgr=None, session: str = "LONDON",
            spread: float = 15.0, point: float = 0.01, symbol: str = "XAUUSD",
-           candles_m1=None, current_price=None, **kwargs) -> Decision:
+           candles_m1=None, current_price=None, candles_are_closed: bool = False,
+           **kwargs) -> Decision:
     """
     Bulletproof wrapper. Orchestrates the Aegis Quant X execution workflow
     when flags are enabled; falls back fully to v8.0-v9.0 trading loop when disabled.
@@ -1118,8 +1132,10 @@ def decide(ticks=None, candles_m5=None, account: dict = None, risk_mgr=None, ses
 
     # Run default decision engine implementation
     try:
-        decision = _decide_impl(ticks, candles_m5, account, risk_mgr,
-                                session, spread, point, symbol, candles_m1)
+        decision = _decide_impl(
+            ticks, candles_m5, account, risk_mgr, session, spread, point,
+            symbol, candles_m1, candles_are_closed=candles_are_closed
+        )
     except Exception as e:
         logger.error(
             f"[{symbol}] BRAIN CRASH — safe WAIT returned. Error: {e}",
