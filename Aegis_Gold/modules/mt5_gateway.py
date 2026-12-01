@@ -488,7 +488,16 @@ class MT5Gateway:
         if not all(math.isfinite(float(value)) and float(value) > 0
                    for value in (min_lot, max_lot, lot_step, effective_max)):
             raise ValueError("Broker volume limits or configured lot cap are non-finite/invalid")
-        volume = min(effective_max, max(float(min_lot), requested))
+        # Never raise a caller's risk-sized volume to the broker minimum.
+        # If the requested size is below the minimum, skip the trade instead:
+        # silently increasing it could exceed the risk budget and invalidate
+        # the margin precheck, which was performed using the requested volume.
+        if requested < float(min_lot):
+            raise ValueError(
+                f"Requested volume {requested} is below broker minimum {min_lot} for {symbol}; "
+                "refusing to increase position size"
+            )
+        volume = min(effective_max, requested)
 
         # Floor to the broker's volume step to avoid rounding above the cap.
         steps = int((volume + 1e-12) / float(lot_step))
