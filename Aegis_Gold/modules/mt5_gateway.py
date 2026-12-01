@@ -906,13 +906,33 @@ class MT5Gateway:
             pos = mt5.positions_get(ticket=ticket)
             if not pos: return False
             pos = pos[0]
-            if not self._owns_position(pos):
+            if not self._owns_position(pos) or getattr(pos, "symbol", None) != symbol:
                 return False
+
+            try:
+                new_sl = float(new_sl)
+            except (TypeError, ValueError, OverflowError):
+                logger.warning("[SL MODIFY BLOCKED] Non-numeric SL for ticket #%s", ticket)
+                return False
+            if not math.isfinite(new_sl) or new_sl <= 0:
+                logger.warning("[SL MODIFY BLOCKED] Invalid SL=%r for ticket #%s", new_sl, ticket)
+                return False
+
+            # Never widen an existing protective stop. BUY stops may only move
+            # up; SELL stops may only move down. A missing SL may be attached.
+            old_sl = float(getattr(pos, "sl", 0.0) or 0.0)
+            if old_sl > 0:
+                if pos.type == mt5.ORDER_TYPE_BUY and new_sl < old_sl:
+                    logger.warning("[SL MODIFY BLOCKED] Refusing to widen BUY stop for ticket #%s", ticket)
+                    return False
+                if pos.type == mt5.ORDER_TYPE_SELL and new_sl > old_sl:
+                    logger.warning("[SL MODIFY BLOCKED] Refusing to widen SELL stop for ticket #%s", ticket)
+                    return False
 
             data = self.symbols_data.get(symbol)
             if not data: return False
             digits = data["digits"]
-            
+
             request = {
                 "action": mt5.TRADE_ACTION_SLTP,
                 "symbol": symbol,
@@ -934,7 +954,16 @@ class MT5Gateway:
             if not pos:
                 return False
             pos = pos[0]
-            if not self._owns_position(pos):
+            if not self._owns_position(pos) or getattr(pos, "symbol", None) != symbol:
+                return False
+
+            try:
+                new_tp = float(new_tp)
+            except (TypeError, ValueError, OverflowError):
+                logger.warning("[TP MODIFY BLOCKED] Non-numeric TP for ticket #%s", ticket)
+                return False
+            if not math.isfinite(new_tp) or new_tp <= 0:
+                logger.warning("[TP MODIFY BLOCKED] Invalid TP=%r for ticket #%s", new_tp, ticket)
                 return False
 
             data = self.symbols_data.get(symbol)
