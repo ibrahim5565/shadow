@@ -93,6 +93,14 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         self.assertIn("gateway.close_position(", monitor)
         self.assertIn("check_and_protect_open_positions(gateway, telegram)", main)
 
+    def test_legacy_telegram_controller_cannot_override_stop_commands(self):
+        from brain.telegram_controller import AdvancedTelegramController
+        controller = AdvancedTelegramController()
+        self.assertFalse(controller.start_monitoring())
+        self.assertIn("BLOCKED", controller.cmd_never_pause())
+        self.assertIn("Automatic restart is disabled", controller.cmd_restart())
+        self.assertFalse(controller.get_system_status()["execution_enabled"])
+
     def test_legacy_archive_mover_is_inert(self):
         mover = (PROJECT_ROOT / "scratch" / "archive_legacy_bots.py").read_text(encoding="utf-8")
         self.assertIn("raise SystemExit", mover)
