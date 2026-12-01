@@ -268,7 +268,7 @@ class PatternOutcomeTracker:
         scale: Optional[str] = None,
         regime: Optional[str] = None,
         mtf_alignment_min: float = 0.0,
-        min_sample_size: int = 10
+        min_sample_size: int = 100
     ) -> Dict[str, Any]:
         """
         Calculate historical edge for patterns matching filters.
@@ -276,6 +276,14 @@ class PatternOutcomeTracker:
         Returns:
             Dict with win_rate, avg_win_r, avg_loss_r, expected_r, sample_size, etc.
         """
+        # Pattern-level edge claims require at least 100 observations regardless
+        # of a caller-supplied lower threshold. These are gross outcomes, not
+        # cost-adjusted OOS evidence, and can never directly authorize trading.
+        try:
+            min_sample_size = max(100, int(min_sample_size))
+        except (TypeError, ValueError, OverflowError):
+            min_sample_size = 100
+
         # Filter patterns
         filtered = [
             p for p in self.tracked_patterns.values()
@@ -307,7 +315,8 @@ class PatternOutcomeTracker:
         avg_win_r = sum(p.actual_r for p in wins) / len(wins) if wins else 0.0
         avg_loss_r = sum(p.actual_r for p in losses) / len(losses) if losses else 0.0
         
-        expected_r = (win_rate * avg_win_r) + ((1 - win_rate) * avg_loss_r)
+        # Include each realized outcome (including STALE) exactly once.
+        expected_r = sum(float(p.actual_r) for p in filtered) / total if total else 0.0
         
         avg_time_to_tp = sum(p.time_to_completion_minutes for p in wins) / len(wins) if wins else 0
         avg_max_drawdown = sum(abs(p.max_adverse_r) for p in filtered) / len(filtered) if filtered else 0.0
@@ -326,9 +335,12 @@ class PatternOutcomeTracker:
             "avg_win_r": round(avg_win_r, 2),
             "avg_loss_r": round(avg_loss_r, 2),
             "expected_r": round(expected_r, 2),
+            "gross_expectancy_r": round(expected_r, 2),
+            "positive_gross_expectancy": expected_r > 0.0,
             "avg_time_to_tp_minutes": int(avg_time_to_tp),
             "avg_max_drawdown_r": round(avg_max_drawdown, 2),
-            "tradeable": expected_r > 0.5  # Positive edge threshold
+            "tradeable": False,
+            "tradeability_block_reason": "GROSS_PATTERN_OUTCOMES_ARE_NOT_COST_ADJUSTED_OOS_EVIDENCE",
         }
     
     def get_missed_opportunities(
@@ -437,7 +449,7 @@ class PatternOutcomeTracker:
             # Get prediction
             prediction = memory_system.predict_pattern_outcome(fingerprint)
             
-            if prediction.sample_size >= 3:  # Sufficient data
+            if prediction.sample_size >= 100:  # Minimum evidence bucket size
                 return prediction.to_dict()
             else:
                 return None
