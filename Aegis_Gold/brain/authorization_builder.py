@@ -42,6 +42,8 @@ WAIT_LOT_INVALID = "WAIT_LOT_INVALID"
 WAIT_DAILY_LOSS_LIMIT = "WAIT_DAILY_LOSS_LIMIT"
 WAIT_STALE_SETUP = "WAIT_STALE_SETUP"
 WAIT_MACRO_CONTRADICTION = "WAIT_MACRO_CONTRADICTION"
+WAIT_NO_EDGE_EVIDENCE = "WAIT_NO_EDGE_EVIDENCE"
+WAIT_COST_MODEL_UNAVAILABLE = "WAIT_COST_MODEL_UNAVAILABLE"
 
 # SL floors (points)
 SL_FLOOR_GOLD = 150
@@ -117,17 +119,38 @@ def build_trade_authorization(
         candidate.wait_reason = WAIT_STALE_SETUP
         return None
 
-    # ── 3. Risk validation ───────────────────────────────────────────────────
-    # EV > 0
-    if candidate.expected_value <= 0:
-        logger.warning(f"[AUTH] {candidate.symbol} negative EV: {candidate.expected_value:.2f}")
+    # ── 3. Evidence-backed risk validation ──────────────────────────────────
+    # A positive EV is admissible only when linked to a measured OOS evidence
+    # record. Hardcoded defaults and unreferenced estimates must never authorize.
+    if not str(getattr(candidate, "edge_evidence_id", "") or "").strip():
+        candidate.wait_reason = WAIT_NO_EDGE_EVIDENCE
+        return None
+    if not str(getattr(candidate, "cost_model_id", "") or "").strip():
+        candidate.wait_reason = WAIT_COST_MODEL_UNAVAILABLE
+        return None
+    try:
+        expected_value = float(candidate.expected_value)
+        spread_cost = float(candidate.spread_cost)
+        risk_usd = float(getattr(candidate, "risk_usd", 0.0))
+        risk_reward = float(candidate.risk_reward)
+    except (TypeError, ValueError, OverflowError):
         candidate.wait_reason = WAIT_NEGATIVE_EV
+        return None
+    if not all(math.isfinite(v) for v in (expected_value, spread_cost, risk_usd, risk_reward)):
+        candidate.wait_reason = WAIT_NEGATIVE_EV
+        return None
+    if expected_value <= 0 or risk_usd <= 0:
+        logger.warning(f"[AUTH] {candidate.symbol} missing positive net EV / measured risk")
+        candidate.wait_reason = WAIT_NEGATIVE_EV
+        return None
+    if spread_cost <= 0:
+        candidate.wait_reason = WAIT_COST_MODEL_UNAVAILABLE
         return None
 
     # RR >= min threshold (1.25 small, 1.5 macro)
     min_rr = 1.5 if candidate.trade_class == TradeClass.MACRO_CONTINUATION.value else 1.25
-    if candidate.risk_reward < min_rr:
-        logger.warning(f"[AUTH] {candidate.symbol} RR too low: {candidate.risk_reward:.2f} < {min_rr}")
+    if risk_reward < min_rr:
+        logger.warning(f"[AUTH] {candidate.symbol} RR too low: {risk_reward:.2f} < {min_rr}")
         candidate.wait_reason = WAIT_RR_TOO_LOW
         return None
 
@@ -154,9 +177,9 @@ def build_trade_authorization(
         candidate.wait_reason = WAIT_LOT_INVALID
         return None
 
-    # Spread check: require an observed positive spread and valid point size.
-    spread_cost = spread_pts * point * candidate.lot * 100  # conservative legacy estimate
-    target_usd = candidate.expected_value
+    # Spread/commission/slippage cost must come from the identified broker-aware
+    # cost model. Do not approximate it with one contract multiplier for all symbols.
+    target_usd = expected_value
     if spread_cost > MAX_SPREAD_FRACTION * max(target_usd, 1.0):
         logger.warning(f"[AUTH] {candidate.symbol} spread too high: {spread_cost:.2f} USD")
         candidate.wait_reason = WAIT_SPREAD_TOO_HIGH
@@ -232,7 +255,7 @@ def build_trade_authorization(
         stop_loss=candidate.stop_loss,
         take_profit=candidate.take_profit,
         target_usd=candidate.expected_value,
-        risk_usd=abs(candidate.entry_price - candidate.stop_loss) * candidate.lot * 100,
+        risk_usd=risk_usd,
         sl_points=candidate.sl_points,
         tp_points=candidate.tp_points,
         news_regime="NORMAL",
@@ -251,6 +274,8 @@ def build_trade_authorization(
             "expected_value": candidate.expected_value,
             "spread_cost": candidate.spread_cost,
             "trade_class": candidate.trade_class,
+            "edge_evidence_id": candidate.edge_evidence_id,
+            "cost_model_id": candidate.cost_model_id,
         },
         timestamp=decision_timestamp,
         reason=f"Authorized via {candidate.source_path} ({candidate.signal_type})",
