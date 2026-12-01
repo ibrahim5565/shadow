@@ -66,6 +66,16 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         self.assertIn("gateway.close_position(", monitor)
         self.assertIn("check_and_protect_open_positions(gateway, telegram)", main)
 
+    def test_windows_emergency_stop_is_scoped_to_aegis_processes(self):
+        stop_script = (PROJECT_ROOT / "STOP_AEGIS.bat").read_text(encoding="utf-8")
+        start_script = (PROJECT_ROOT / "start_bot.bat").read_text(encoding="utf-8")
+        restart_script = (PROJECT_ROOT / "restart_bot.bat").read_text(encoding="utf-8")
+        self.assertIn("IndexOf($root", stop_script)
+        self.assertIn("-and", stop_script)
+        self.assertNotIn("-or $_.CommandLine -match", stop_script)
+        self.assertIn('python "%~dp0start_aegis.py"', start_script)
+        self.assertIn('python "%~dp0start_aegis.py"', restart_script)
+
     def test_execution_is_hard_disabled_in_project_settings(self):
         settings = (PROJECT_ROOT / "config" / "settings.py").read_text(encoding="utf-8")
         self.assertIn("EXECUTION_ENABLED = False", settings)
