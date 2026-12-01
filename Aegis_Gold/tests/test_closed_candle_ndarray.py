@@ -174,8 +174,12 @@ def test_decide_impl_uses_latest_bar_when_gateway_supplies_closed_only_data():
         "XAUUSD", candles_are_closed=True,
     )
 
-    assert decision.action == "TRADE", decision.reason
+    # No validated OOS edge/cost evidence is wired into the live path yet.
+    # The pattern is identified from the newest closed candle, but authorization
+    # must fail closed until that evidence exists.
+    assert decision.action == "WAIT", decision.reason
     assert decision.direction == "BUY"
     assert "ENGULFING" in decision.pattern.upper()
+    assert "WAIT_NO_EDGE_EVIDENCE" in decision.reason
     assert f"XAUUSD_{closed[-1][0]}" in _decide_impl._analyzed_candles
     _reset_caches()
