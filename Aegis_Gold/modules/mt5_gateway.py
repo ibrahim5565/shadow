@@ -64,8 +64,17 @@ class MT5Gateway:
             logger.critical("[DEMO GUARD] Verification error; blocking: %s", exc)
             return False
 
+    def _order_result_accepted(self, result) -> bool:
+        """Return True for fully or partially executed MT5 trade requests."""
+        if result is None:
+            return False
+        retcode = getattr(result, "retcode", None)
+        done = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
+        partial = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
+        return retcode in (done, partial)
+
     def _broker_request_check(self, request: dict, operation: str) -> bool:
-        """Ask the broker to validate the exact request before sending it."""
+        """Ask the broker to validate the exact request before sending it.""
         try:
             checked = mt5.order_check(request)
             if checked is None:
@@ -652,9 +661,19 @@ class MT5Gateway:
             result = mt5.order_send(request)
             lat = (time.perf_counter() - t0) * 1000
 
-            if result and result.retcode == mt5.TRADE_RETCODE_DONE:
+            if self._order_result_accepted(result):
                 slippage = abs(result.price - price) / point if point else 0
-                logger.info(f"ORDER {direction} {symbol} lot={lot} sl={request['sl']} latency={lat:.0f}ms")
+                if result.retcode == getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010):
+                    logger.warning(
+                        "[PARTIAL FILL] %s %s: broker executed part of the requested volume; "
+                        "ticket=%s filled_volume=%s. Position tracking will record the fill.",
+                        direction, symbol, getattr(result, "order", None),
+                        getattr(result, "volume", "unknown"),
+                    )
+                else:
+                    logger.info(
+                        f"ORDER {direction} {symbol} lot={lot} sl={request['sl']} latency={lat:.0f}ms"
+                    )
                 return result, lat, slippage
             
             retcode = result.retcode if result else "N/A"
@@ -803,7 +822,7 @@ class MT5Gateway:
             if not self._execution_permitted("close position") or not self._broker_request_check(request, "close position"):
                 return None
             result = mt5.order_send(request)
-            return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
+            return result if self._order_result_accepted(result) else None
         except Exception as exc:
             logger.error(f"Close error: {exc}")
             return None
@@ -843,7 +862,7 @@ class MT5Gateway:
             if not self._execution_permitted("close position") or not self._broker_request_check(request, "close position"):
                 return None
             result = mt5.order_send(request)
-            return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
+            return result if self._order_result_accepted(result) else None
         except Exception as exc:
             logger.error(f"Close partial error: {exc}")
             return None
