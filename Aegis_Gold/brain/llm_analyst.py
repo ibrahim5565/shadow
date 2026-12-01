@@ -97,7 +97,7 @@ class LLMTradingAnalyst:
     def analyze_trade(self, quant_signals: dict, performance_context: dict,
                       market_microstructure: dict, structure_context: dict,
                       risk_state: dict) -> tuple[str, dict]:
-        """Runs the main evaluation. Tries local server, falls back to cloud APIs, then deterministic rules."""
+        """Runs local-only analysis, then deterministic offline rules; never calls paid cloud APIs."""
         prompt = self.format_prompt(quant_signals, performance_context, market_microstructure, structure_context, risk_state)
         
         # 1. Try Local llama.cpp/vLLM server first (skip if already known offline)
@@ -129,84 +129,8 @@ class LLMTradingAnalyst:
             except Exception as e:
                 logger.debug(f"[LLM ANALYST] Local llama-server failed: {e}")
 
-        # 2. Fallback to Claude (Anthropic API) if key is present and not disabled
-        anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
-        if anthropic_key and "anthropic" not in LLMTradingAnalyst._disabled_providers:
-            try:
-                import anthropic
-                client = anthropic.Anthropic(api_key=anthropic_key)
-                response = client.messages.create(
-                    model="claude-3-5-sonnet-20241022",
-                    max_tokens=1024,
-                    temperature=0.1,
-                    system="You are a trading analyst. Respond strictly in the <thought>/<verdict> format.",
-                    messages=[{"role": "user", "content": prompt}]
-                )
-                content = response.content[0].text
-                thought, verdict = self._parse_output(content)
-                if thought and verdict:
-                    logger.info("[LLM ANALYST] Successfully received decision from Anthropic API (Claude).")
-                    return thought, verdict
-            except Exception as e:
-                err_str = str(e)
-                if "credit balance" in err_str or "quota" in err_str.lower() or "402" in err_str or "400" in err_str:
-                    logger.warning("[LLM ANALYST] Claude credits exhausted ? disabling for this session.")
-                    LLMTradingAnalyst._disabled_providers.add("anthropic")
-                else:
-                    logger.warning(f"[LLM ANALYST] Claude API request failed: {e}")
-
-        # 3. Fallback to Gemini (Google GenAI API) if key is present and not disabled
-        gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-        if gemini_key and "gemini" not in LLMTradingAnalyst._disabled_providers:
-            try:
-                import google.generativeai as genai
-                genai.configure(api_key=gemini_key)
-                model = genai.GenerativeModel("gemini-1.5-flash")
-                response = model.generate_content(
-                    prompt,
-                    generation_config={"temperature": 0.1, "max_output_tokens": 1024}
-                )
-                content = response.text
-                thought, verdict = self._parse_output(content)
-                if thought and verdict:
-                    logger.info("[LLM ANALYST] Successfully received decision from Gemini API.")
-                    return thought, verdict
-            except Exception as e:
-                err_str = str(e)
-                if "quota" in err_str.lower() or "billing" in err_str.lower():
-                    logger.warning("[LLM ANALYST] Gemini quota exhausted ? disabling for this session.")
-                    LLMTradingAnalyst._disabled_providers.add("gemini")
-                else:
-                    logger.warning(f"[LLM ANALYST] Gemini API request failed: {e}")
-
-        # 4. Fallback to OpenAI API if key is present and not disabled
-        openai_key = os.environ.get("OPENAI_API_KEY")
-        if openai_key and "openai" not in LLMTradingAnalyst._disabled_providers:
-            try:
-                import openai
-                client = openai.OpenAI(api_key=openai_key)
-                response = client.chat.completions.create(
-                    model="gpt-4o-mini",
-                    messages=[
-                        {"role": "system", "content": "You are a trading analyst. Respond strictly in the <thought>/<verdict> format."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    max_tokens=1024,
-                    temperature=0.1
-                )
-                content = response.choices[0].message.content
-                thought, verdict = self._parse_output(content)
-                if thought and verdict:
-                    logger.info("[LLM ANALYST] Successfully received decision from OpenAI API.")
-                    return thought, verdict
-            except Exception as e:
-                err_str = str(e)
-                if "quota" in err_str.lower() or "billing" in err_str.lower() or "insufficient_quota" in err_str:
-                    logger.warning("[LLM ANALYST] OpenAI quota exhausted ? disabling for this session.")
-                    LLMTradingAnalyst._disabled_providers.add("openai")
-                else:
-                    logger.warning(f"[LLM ANALYST] OpenAI API request failed: {e}")
-
+        # No Anthropic, Gemini, or OpenAI network fallback. This project is
+        # configured for a fully free/offline workflow.
         # 5. Deterministic Local Rule Consensus Fallback (100% resilient offline baseline)
         logger.warning("[LLM ANALYST] Serving Offline Deterministic Rule Consensus Fallback.")
         return self._consensus_fallback(quant_signals, performance_context, market_microstructure, structure_context, risk_state)
@@ -216,10 +140,10 @@ class LLMTradingAnalyst:
                             risk_state: dict) -> tuple[str, dict]:
         """Gives a deterministic, rule-based fallback thought/verdict for trade execution safety."""
         # Calculate agreement
-        lstm_dir = quant_signals.get("lstm", {}).get("direction", 0)
-        trans_dir = quant_signals.get("transformer", {}).get("direction", 0)
-        rl_action = quant_signals.get("rl_agent", {}).get("action", "wait")
-        stat_dir = quant_signals.get("statistical_model", {}).get("direction", 0)
+        lstm_dir = quant_signals.get("lstm", {}).get("direction")
+        trans_dir = quant_signals.get("transformer", {}).get("direction")
+        rl_action = quant_signals.get("rl_agent", {}).get("action", "unavailable")
+        stat_dir = quant_signals.get("statistical_model", {}).get("direction")
         
         # v6.1 FIX: RL agent returns "BUY"/"SELL" (uppercase) — the old
         # case-sensitive check `rl_action == "buy"` silently discarded every
@@ -228,7 +152,10 @@ class LLMTradingAnalyst:
         rl_dir = 1 if rl_norm == "buy" else (-1 if rl_norm == "sell" else 0)
         
         # Count agreement direction
-        directions = [lstm_dir, trans_dir, rl_dir, stat_dir]
+        directions = [
+            d if d in (-1, 0, 1) else 0
+            for d in (lstm_dir, trans_dir, rl_dir, stat_dir)
+        ]
         buys = sum(1 for d in directions if d == 1)
         sells = sum(1 for d in directions if d == -1)
         waits = sum(1 for d in directions if d == 0)
@@ -237,18 +164,24 @@ class LLMTradingAnalyst:
         agg_dir = "BUY" if buys > sells else ("SELL" if sells > buys else "NA")
         
         # Edge checks
-        wr = performance_context.get("reason_code_historical_win_rate", 50.0)
-        pf = performance_context.get("profit_factor", 1.0)
-        dd = performance_context.get("current_drawdown_pct", 0.0)
-        
+        wr = performance_context.get("reason_code_historical_win_rate")
+        pf = performance_context.get("profit_factor")
+        dd = performance_context.get("current_drawdown_pct")
+
         edge_quality = "neutral"
-        if wr >= 53.0 and pf >= 1.4:
-            edge_quality = "positive"
-        elif wr < 47.0 or pf < 1.0:
-            edge_quality = "negative"
+        if wr is not None and pf is not None:
+            try:
+                wr_value, pf_value = float(wr), float(pf)
+                if math.isfinite(wr_value) and math.isfinite(pf_value):
+                    if wr_value >= 53.0 and pf_value >= 1.4:
+                        edge_quality = "positive"
+                    elif wr_value < 47.0 or pf_value < 1.0:
+                        edge_quality = "negative"
+            except (TypeError, ValueError, OverflowError):
+                pass
             
         # Microstructure checks — use symbol-aware max spread
-        spread = market_microstructure.get("current_spread", 20.0)
+        spread = market_microstructure.get("current_spread")
         symbol_hint = market_microstructure.get("symbol", "")
         if "XAU" in str(symbol_hint).upper() or "GOLD" in str(symbol_hint).upper():
             max_spread = 55.0  # Gold normal spread is 30-50pts — allow through
@@ -256,11 +189,16 @@ class LLMTradingAnalyst:
             max_spread = 100.0
         else:
             max_spread = 25.0  # Forex — tight spread expected
-        micro_quality = "clean" if spread <= max_spread else "degraded"
+        try:
+            spread_value = float(spread)
+            micro_quality = "clean" if math.isfinite(spread_value) and spread_value <= max_spread else "degraded"
+        except (TypeError, ValueError, OverflowError):
+            spread_value = None
+            micro_quality = "degraded"
         
         # Structure alignment
-        htf = structure_context.get("htf_bias", "").lower()
-        trigger = structure_context.get("ltf_trigger", "").lower()
+        htf = str(structure_context.get("htf_bias") or "").lower()
+        trigger = str(structure_context.get("ltf_trigger") or "").lower()
         
         align = "neutral"
         if htf in ("bullish", "bearish") and trigger in ("bos", "choch", "sweep", "rsi_bounce"):
@@ -301,10 +239,14 @@ class LLMTradingAnalyst:
             reason = "no_directional_consensus"
             risk_str = "No models generated directional bias."
                 
-        if dd >= 4.0:
+        try:
+            drawdown_value = float(dd) if dd is not None else None
+        except (TypeError, ValueError, OverflowError):
+            drawdown_value = None
+        if drawdown_value is not None and math.isfinite(drawdown_value) and drawdown_value >= 4.0:
             rec = "reject"
             reason = "drawdown_veto"
-            risk_str = f"Account drawdown at {dd}% is too high."
+            risk_str = f"Account drawdown at {drawdown_value}% is too high."
             
         if micro_quality == "degraded":
             rec = "reject"
@@ -314,8 +256,8 @@ class LLMTradingAnalyst:
         # Template natural language thought
         thought = (
             f"Step 1: Quant signals show directional agreement count at {max_agreement}/4 on {agg_dir}. "
-            f"Step 2: Quantitative edge check shows win rate is {wr}% and profit factor is {pf}, yielding a {edge_quality} edge. "
-            f"Step 3: Microstructure check shows spread is {spread} pts, indicating a {micro_quality} environment. "
+            f"Step 2: Quantitative edge check shows win rate is {wr if wr is not None else 'unavailable'}% and profit factor is {pf if pf is not None else 'unavailable'}, yielding a {edge_quality} edge. "
+            f"Step 3: Microstructure check shows spread is {spread_value if spread_value is not None else 'unavailable'} pts, indicating a {micro_quality} environment. "
             f"Step 4: Structural context HTF bias is {htf} which yields a {align} alignment. "
             f"Step 5: Self-critique identifies risk as: {risk_str}"
         )
