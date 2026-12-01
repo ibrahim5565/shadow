@@ -6,6 +6,7 @@ NEVER produce an MT5 order request payload with sl = 0.0, even when
 sl_pts <= 0 is passed.
 """
 
+import math
 import sys
 import types
 import unittest
@@ -80,6 +81,49 @@ class TestSLEnforcement(unittest.TestCase):
         """Runtime self-check method must return True."""
         res = self.gateway.verify_sl_enforcement()
         self.assertTrue(res, "verify_sl_enforcement() must return True")
+
+    def test_nan_lot_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.gateway.build_order_request(
+                "XAUUSD", "BUY", math.nan, 350, 150, 2000.0, type_filling=1
+            )
+
+    def test_infinite_lot_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.gateway.build_order_request(
+                "XAUUSD", "BUY", math.inf, 350, 150, 2000.0, type_filling=1
+            )
+
+    def test_nonfinite_entry_price_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.gateway.build_order_request(
+                "XAUUSD", "BUY", 0.01, 350, 150, math.nan, type_filling=1
+            )
+
+    def test_nonfinite_symbol_point_is_rejected(self):
+        self.gateway.symbols_data["XAUUSD"]["point"] = math.nan
+        with self.assertRaises(ValueError):
+            self.gateway.build_order_request(
+                "XAUUSD", "BUY", 0.01, 350, 150, 2000.0, type_filling=1
+            )
+
+    def test_nonfinite_sl_points_are_rejected(self):
+        with self.assertRaises(ValueError):
+            self.gateway.build_order_request(
+                "XAUUSD", "BUY", 0.01, 350, math.nan, 2000.0, type_filling=1
+            )
+
+    def test_nonfinite_tp_points_are_rejected(self):
+        with self.assertRaises(ValueError):
+            self.gateway.build_order_request(
+                "XAUUSD", "BUY", 0.01, math.nan, 150, 2000.0, type_filling=1
+            )
+
+    def test_invalid_direction_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.gateway.build_order_request(
+                "XAUUSD", "HOLD", 0.01, 350, 150, 2000.0, type_filling=1
+            )
 
 
 if __name__ == "__main__":
