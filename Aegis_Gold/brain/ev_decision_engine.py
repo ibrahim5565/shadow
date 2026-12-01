@@ -111,10 +111,15 @@ class EVDecisionEngine:
             )
 
         entry_price, sl_price, tp_price, win_prob, lot_size, spread_pts, point, slippage_pts, contract_size = numeric_values
+        geometry_valid = (
+            direction == "BUY" and sl_price < entry_price < tp_price
+        ) or (
+            direction == "SELL" and tp_price < entry_price < sl_price
+        )
         sl_dist = abs(entry_price - sl_price)
         tp_dist = abs(tp_price - entry_price)
 
-        if sl_dist == 0 or entry_price <= 0:
+        if not geometry_valid or sl_dist == 0 or entry_price <= 0:
             return EVResult(
                 approved=False, ev=0.0, win_probability=0.0, loss_probability=1.0,
                 expected_profit=0.0, expected_loss=0.0, total_execution_cost=0.0,
