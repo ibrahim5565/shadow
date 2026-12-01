@@ -1,0 +1,72 @@
+"""Safety tests for retired scripts and the MT5 execution gateway."""
+import ast
+from pathlib import Path
+import unittest
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_ROOT = PROJECT_ROOT.parent
+LEGACY_DIRECT_EXECUTION_FILES = (
+    PROJECT_ROOT / "archive" / "BOT_FINAL.py",
+    PROJECT_ROOT / "archive" / "BOT_WORKING.py",
+    PROJECT_ROOT / "archive" / "PRODUCTION_BOT.py",
+    PROJECT_ROOT / "archive" / "TRADE_NOW.py",
+    REPOSITORY_ROOT / "mt5_rsi_bot.py",
+)
+
+
+class TestLegacyExecutionDisabled(unittest.TestCase):
+    def test_legacy_scripts_are_inert_and_contain_no_order_dispatch(self):
+        for path in LEGACY_DIRECT_EXECUTION_FILES:
+            with self.subTest(path=str(path)):
+                source = path.read_text(encoding="utf-8")
+                self.assertIn("raise SystemExit", source)
+                self.assertIn("disabled", source.lower())
+                self.assertNotIn("order_send", source)
+
+    def test_gateway_send_paths_check_execution_permission_first(self):
+        gateway_path = PROJECT_ROOT / "modules" / "mt5_gateway.py"
+        tree = ast.parse(gateway_path.read_text(encoding="utf-8"))
+        send_calls = []
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (isinstance(func, ast.Attribute) and func.attr == "order_send"):
+                continue
+
+            owner = node
+            while owner is not None and not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owner = getattr(owner, "_parent", None)
+            self.assertIsNotNone(owner, "order_send must be inside a gateway method")
+
+            permission_lines = [
+                child.lineno
+                for child in ast.walk(owner)
+                if isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr == "_execution_permitted"
+            ]
+            self.assertTrue(permission_lines, f"{owner.name} has no execution permission check")
+            self.assertLess(min(permission_lines), node.lineno,
+                            f"{owner.name} checks execution permission after order_send")
+            send_calls.append((owner.name, node.lineno))
+
+        self.assertEqual(len(send_calls), 5, f"Unexpected MT5 send paths: {send_calls}")
+
+    def test_execution_is_hard_disabled_in_project_settings(self):
+        settings = (PROJECT_ROOT / "config" / "settings.py").read_text(encoding="utf-8")
+        self.assertIn("EXECUTION_ENABLED = False", settings)
+
+
+def _attach_parents(node):
+    for child in ast.iter_child_nodes(node):
+        child._parent = node
+        _attach_parents(child)
+
+
+if __name__ == "__main__":
+    tree = ast.parse((PROJECT_ROOT / "modules" / "mt5_gateway.py").read_text(encoding="utf-8"))
+    _attach_parents(tree)
+    unittest.main()
