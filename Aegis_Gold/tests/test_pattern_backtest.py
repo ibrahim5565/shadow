@@ -64,6 +64,9 @@ class TestPatternBacktestProbabilityCalibration(unittest.TestCase):
             win_probability_provider=lambda **kwargs: {
                 "probability": 0.63,
                 "evidence_id": "TEST_ONLY_CALIBRATION",
+                "sample_size": 100,
+                "is_out_of_sample": True,
+                "training_cutoff_time": "2025-12-31T00:00:00+00:00",
             },
             contract_size=100,
         )
@@ -71,7 +74,9 @@ class TestPatternBacktestProbabilityCalibration(unittest.TestCase):
             SimpleNamespace(model_consensus=10.0), object(), object(),
             datetime(2026, 1, 1, tzinfo=timezone.utc),
         )
-        self.assertEqual(result, (0.63, "TEST_ONLY_CALIBRATION"))
+        self.assertEqual(result, (
+            0.63, "TEST_ONLY_CALIBRATION", 100, "2025-12-31T00:00:00+00:00"
+        ))
 
     def test_invalid_calibrated_probability_fails_closed(self):
         for invalid in (0.0, 1.0, -0.2, 1.2, float("nan"), float("inf")):
@@ -79,6 +84,9 @@ class TestPatternBacktestProbabilityCalibration(unittest.TestCase):
                 win_probability_provider=lambda **kwargs: {
                     "probability": invalid,
                     "evidence_id": "TEST_ONLY_CALIBRATION",
+                    "sample_size": 100,
+                    "is_out_of_sample": True,
+                    "training_cutoff_time": "2025-12-31T00:00:00+00:00",
                 },
                 contract_size=100,
             )
@@ -90,7 +98,11 @@ class TestPatternBacktestProbabilityCalibration(unittest.TestCase):
 
     def test_probability_provider_must_return_evidence_identifier(self):
         engine = PatternBacktestEngine(
-            win_probability_provider=lambda **kwargs: {"probability": 0.63},
+            win_probability_provider=lambda **kwargs: {
+                "probability": 0.63, "evidence_id": "TEST_ONLY_CALIBRATION",
+                "sample_size": 100, "is_out_of_sample": True,
+                "training_cutoff_time": "2025-12-31T00:00:00+00:00",
+            },
             contract_size=100,
         )
         self.assertIsNone(engine._get_calibrated_win_probability(
@@ -125,4 +137,28 @@ class TestPatternBacktestPriceGeometry(unittest.TestCase):
         ):
             self.assertFalse(PatternBacktestEngine._valid_price_geometry(
                 direction, entry, stop, target
+            ))
+
+
+    def test_calibration_rejects_insufficient_or_future_training_data(self):
+        decision_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        base = {
+            "probability": 0.63,
+            "evidence_id": "TEST_ONLY_CALIBRATION",
+            "sample_size": 100,
+            "is_out_of_sample": True,
+            "training_cutoff_time": "2025-12-31T00:00:00+00:00",
+        }
+        invalid_cases = [
+            {**base, "sample_size": 99},
+            {**base, "is_out_of_sample": False},
+            {**base, "training_cutoff_time": "2026-01-02T00:00:00+00:00"},
+        ]
+        for evidence in invalid_cases:
+            engine = PatternBacktestEngine(
+                win_probability_provider=lambda **kwargs: evidence,
+                contract_size=100,
+            )
+            self.assertIsNone(engine._get_calibrated_win_probability(
+                object(), object(), object(), decision_time
             ))
