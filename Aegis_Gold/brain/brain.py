@@ -110,12 +110,13 @@ def compute_eqs(candles_m5, direction: str, sl_pts: int, tp_pts: int,
             candles_m5=candles_m5, direction=direction, sl_pts=sl_pts,
             tp_pts=tp_pts, symbol=symbol, lot=lot
         )
+        ev_value = float(m_res.expected_value)
         return {
             'eqs':              m_res.mds,
             'mds':              m_res.mds,
-            'quant_score':      m_res.component_scores.get('quant', 0.60),
-            'ev_approved':      m_res.expected_value >= 0.0,
-            'ev':               m_res.expected_value,
+            'quant_score':      m_res.component_scores.get('quant', 0.0),
+            'ev_approved':      math.isfinite(ev_value) and ev_value > 0.0,
+            'ev':               ev_value,
             'win_prob':         m_res.win_probability,
             'market_regime':    m_res.market_regime,
             'blocked':          m_res.blocked,
@@ -124,11 +125,12 @@ def compute_eqs(candles_m5, direction: str, sl_pts: int, tp_pts: int,
             'uncertainty':      m_res.uncertainty,
         }
     except Exception as _mde_err:
-        logger.debug(f"[EQS] MetaDecisionEngine compute fallback: {_mde_err}")
+        logger.warning(f"[EQS] MetaDecisionEngine unavailable; fail closed: {_mde_err}")
         return {
-            'eqs': 0.60, 'mds': 0.60, 'quant_score': 0.60,
-            'ev_approved': True, 'ev': 0.0, 'win_prob': 0.50, 'market_regime': 'UNKNOWN',
-            'blocked': False, 'block_reason': '', 'component_scores': {}, 'uncertainty': 0.20
+            'eqs': 0.0, 'mds': 0.0, 'quant_score': 0.0,
+            'ev_approved': False, 'ev': 0.0, 'win_prob': 0.0, 'market_regime': 'UNKNOWN',
+            'blocked': True, 'block_reason': 'META_DECISION_ENGINE_UNAVAILABLE',
+            'component_scores': {}, 'uncertainty': 1.0
         }
 
 
