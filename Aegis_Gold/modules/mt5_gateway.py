@@ -5,6 +5,7 @@ Multi-symbol MetaTrader 5 communication. Supports EURUSD + XAUUSD simultaneously
 
 import time
 import logging
+import math
 from collections import deque
 from datetime import datetime, timezone
 
@@ -441,9 +442,15 @@ class MT5Gateway:
                 f"{configured_cap} for {symbol}; refusing order"
             )
 
-        requested = float(volume)
-        if requested <= 0:
-            raise ValueError(f"Requested lot must be positive, got {requested}")
+        try:
+            requested = float(volume)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Requested lot is not numeric: {volume!r}") from exc
+        if not math.isfinite(requested) or requested <= 0:
+            raise ValueError(f"Requested lot must be finite and positive, got {requested}")
+        if not all(math.isfinite(float(value)) and float(value) > 0
+                   for value in (min_lot, max_lot, lot_step, effective_max)):
+            raise ValueError("Broker volume limits or configured lot cap are non-finite/invalid")
         volume = min(effective_max, max(float(min_lot), requested))
 
         # Floor to the broker's volume step to avoid rounding above the cap.
@@ -470,13 +477,26 @@ class MT5Gateway:
             "point": 0.01 if "XAU" in symbol.upper() else 0.00001,
             "digits": 2 if "XAU" in symbol.upper() else 5
         })
-        point = data["point"]
-        digits = data["digits"]
-        
+        try:
+            point = float(data["point"])
+            tp_pts = float(tp_pts)
+            sl_pts = None if sl_pts is None else float(sl_pts)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Point, TP points, and SL points must be numeric") from exc
+        digits = int(data["digits"])
+        if not math.isfinite(point) or point <= 0:
+            raise ValueError(f"Invalid symbol point size for {symbol}: {point!r}")
+        if not math.isfinite(tp_pts) or tp_pts < 0:
+            raise ValueError(f"TP points must be finite and non-negative, got {tp_pts!r}")
+        if sl_pts is not None and not math.isfinite(sl_pts):
+            raise ValueError(f"SL points must be finite, got {sl_pts!r}")
+        if direction not in ("BUY", "SELL"):
+            raise ValueError(f"Invalid order direction: {direction!r}")
+
         # Enforce Hard SL Floor if sl_pts is missing or below mandatory floor
         is_gold = "XAU" in symbol.upper() or "GOLD" in symbol.upper()
         default_floor_pts = 150 if is_gold else 40
-        
+
         if sl_pts is None or sl_pts < default_floor_pts:
             logger.warning(
                 f"[ALERT] [HARD SL FLOOR ENFORCED] Order for {symbol} requested with sl_pts={sl_pts}. "
@@ -490,6 +510,13 @@ class MT5Gateway:
             if tick is None:
                 raise ValueError(f"Cannot get tick for symbol {symbol}")
             price = tick.ask if direction == "BUY" else tick.bid
+
+        try:
+            price = float(price)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Entry price is not numeric for {symbol}: {price!r}") from exc
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError(f"Entry price must be finite and positive for {symbol}: {price!r}")
 
         if direction == "BUY":
             tp = price + tp_pts * point if tp_pts > 0 else 0.0
@@ -511,8 +538,14 @@ class MT5Gateway:
                 raise ValueError(f"INVALID SELL ORDER: TP ({tp:.5f}) must be < entry ({price:.5f})")
 
         sl_rounded = round(sl, digits)
-        if sl_rounded <= 0.0:
+        if not math.isfinite(sl_rounded) or sl_rounded <= 0.0:
             raise ValueError(f"CRITICAL SAFETY VIOLATION: Calculated SL price {sl_rounded} is invalid for {symbol}")
+        if tp_pts > 0:
+            tp_rounded = round(tp, digits)
+            if not math.isfinite(tp_rounded) or tp_rounded <= 0.0:
+                raise ValueError(f"CRITICAL SAFETY VIOLATION: Calculated TP price {tp_rounded} is invalid for {symbol}")
+        else:
+            tp_rounded = 0.0
 
         if type_filling is None:
             type_filling = self._get_filling_mode(symbol)
@@ -523,7 +556,7 @@ class MT5Gateway:
             "volume": lot,
             "type": order_type,
             "price": round(price, digits),
-            "tp": round(tp, digits) if tp_pts > 0 else 0.0,
+            "tp": tp_rounded,
             "sl": sl_rounded,  # GUARANTEED NON-ZERO
             "magic": cfg.MAGIC_NUMBER,
             "deviation": 5,
