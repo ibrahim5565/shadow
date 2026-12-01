@@ -9,8 +9,16 @@ REPOSITORY_ROOT = PROJECT_ROOT.parent
 LEGACY_DIRECT_EXECUTION_FILES = (
     PROJECT_ROOT / "archive" / "BOT_FINAL.py",
     PROJECT_ROOT / "archive" / "BOT_WORKING.py",
+    PROJECT_ROOT / "archive" / "FIXED_BOT.py",
     PROJECT_ROOT / "archive" / "PRODUCTION_BOT.py",
+    PROJECT_ROOT / "archive" / "RUN_BOT.py",
+    PROJECT_ROOT / "archive" / "SIMPLE_BOT.py",
+    PROJECT_ROOT / "archive" / "SIMPLE_TRADER.py",
+    PROJECT_ROOT / "archive" / "SINGLE_CLEAN_BOT.py",
+    PROJECT_ROOT / "archive" / "START_FULL_BOT.py",
     PROJECT_ROOT / "archive" / "TRADE_NOW.py",
+    PROJECT_ROOT / "archive" / "auto_restart_bot.py",
+    PROJECT_ROOT / "archive" / "start_bot.py",
     REPOSITORY_ROOT / "mt5_rsi_bot.py",
 )
 
@@ -65,6 +73,12 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         self.assertIn("gateway.modify_sl(", monitor)
         self.assertIn("gateway.close_position(", monitor)
         self.assertIn("check_and_protect_open_positions(gateway, telegram)", main)
+
+    def test_legacy_archive_mover_is_inert(self):
+        mover = (PROJECT_ROOT / "scratch" / "archive_legacy_bots.py").read_text(encoding="utf-8")
+        self.assertIn("raise SystemExit", mover)
+        self.assertNotIn("shutil.move", mover)
+        self.assertNotIn("subprocess", mover)
 
     def test_legacy_watchdog_cannot_launch_or_restart_processes(self):
         watchdog = (PROJECT_ROOT / "watchdog.py").read_text(encoding="utf-8")
