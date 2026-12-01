@@ -66,6 +66,12 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         self.assertIn("gateway.close_position(", monitor)
         self.assertIn("check_and_protect_open_positions(gateway, telegram)", main)
 
+    def test_legacy_watchdog_cannot_launch_or_restart_processes(self):
+        watchdog = (PROJECT_ROOT / "watchdog.py").read_text(encoding="utf-8")
+        self.assertIn("raise SystemExit", watchdog)
+        self.assertNotIn("subprocess.Popen", watchdog)
+        self.assertNotIn("restart_mt5", watchdog)
+
     def test_windows_emergency_stop_is_scoped_to_aegis_processes(self):
         stop_script = (PROJECT_ROOT / "STOP_AEGIS.bat").read_text(encoding="utf-8")
         start_script = (PROJECT_ROOT / "start_bot.bat").read_text(encoding="utf-8")
