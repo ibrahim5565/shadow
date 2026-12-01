@@ -47,4 +47,5 @@ jobs:
             Aegis_Gold/tests/test_authorization_paths.py \
             Aegis_Gold/tests/test_candle_execution_marking.py \
             Aegis_Gold/tests/test_closed_candle_ndarray.py \
-            Aegis_Gold/tests/test_free_llm_analyst.py
+            Aegis_Gold/tests/test_free_llm_analyst.py \
+            Aegis_Gold/tests/test_pattern_backtest.py
