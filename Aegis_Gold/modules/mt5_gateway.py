@@ -76,7 +76,7 @@ class MT5Gateway:
         return True
 
     def _order_result_accepted(self, result) -> bool:
-        """Return True for fully or partially executed MT5 trade requests.""
+        """Return True for fully or partially executed MT5 trade requests."""
         if result is None:
             return False
         retcode = getattr(result, "retcode", None)
