@@ -67,6 +67,10 @@ class TestEVEngineAndAssertions(unittest.TestCase):
             point=0.01,
             contract_size=100,
             probability_evidence_id="TEST_ONLY_CALIBRATED_OOS",
+            probability_sample_size=100,
+            probability_is_out_of_sample=True,
+            probability_training_cutoff="2025-12-31T00:00:00+00:00",
+            decision_time="2026-01-01T00:00:00+00:00",
         )
         self.assertFalse(res.approved)
         self.assertLess(res.ev, 0.50)
