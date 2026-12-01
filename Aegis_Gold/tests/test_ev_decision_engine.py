@@ -44,6 +44,10 @@ class TestEVEngineAndAssertions(unittest.TestCase):
             slippage_pts=5.0, # $0.05 slippage cost
             contract_size=100,
             probability_evidence_id="TEST_ONLY_CALIBRATED_OOS",
+            probability_sample_size=100,
+            probability_is_out_of_sample=True,
+            probability_training_cutoff="2025-12-31T00:00:00+00:00",
+            decision_time="2026-01-01T00:00:00+00:00",
         )
         self.assertTrue(res.approved)
         self.assertGreater(res.ev, 0.50)
@@ -147,6 +151,10 @@ class TestEVEngineAndAssertions(unittest.TestCase):
             lot_size=0.01, spread_pts=15.0, point=0.01,
             slippage_pts=5.0,
             probability_evidence_id="TEST_ONLY_CALIBRATED_OOS",
+            probability_sample_size=100,
+            probability_is_out_of_sample=True,
+            probability_training_cutoff="2025-12-31T00:00:00+00:00",
+            decision_time="2026-01-01T00:00:00+00:00",
         )
         self.assertFalse(res.approved)
         self.assertIn("contract size", res.reason.lower())
@@ -159,6 +167,10 @@ class TestEVEngineAndAssertions(unittest.TestCase):
                 lot_size=0.01, spread_pts=15.0, point=0.01,
                 slippage_pts=5.0, contract_size=100,
                 probability_evidence_id="TEST_ONLY_CALIBRATED_OOS",
+                probability_sample_size=100,
+                probability_is_out_of_sample=True,
+                probability_training_cutoff="2025-12-31T00:00:00+00:00",
+                decision_time="2026-01-01T00:00:00+00:00",
             )
             self.assertFalse(res.approved)
 
@@ -184,3 +196,24 @@ class TestEVEngineAndAssertions(unittest.TestCase):
         )
         self.assertFalse(reversed_buy.approved)
         self.assertFalse(reversed_sell.approved)
+
+
+    def test_ev_rejects_insufficient_or_non_oos_probability_evidence(self):
+        base = {
+            "direction": "BUY", "entry_price": 2015.0, "sl_price": 2010.0,
+            "tp_price": 2035.0, "win_prob": 0.65, "symbol": "XAUUSD",
+            "lot_size": 0.01, "spread_pts": 15.0, "point": 0.01,
+            "slippage_pts": 5.0, "contract_size": 100,
+            "probability_evidence_id": "TEST_ONLY_CALIBRATED_OOS",
+            "probability_is_out_of_sample": True,
+            "probability_training_cutoff": "2025-12-31T00:00:00+00:00",
+            "decision_time": "2026-01-01T00:00:00+00:00",
+        }
+        for changes in (
+            {"probability_sample_size": 99},
+            {"probability_sample_size": 100, "probability_is_out_of_sample": False},
+            {"probability_sample_size": 100, "probability_training_cutoff": "2026-01-02T00:00:00+00:00"},
+        ):
+            args = dict(base)
+            args.update(changes)
+            self.assertFalse(self.ev_engine.evaluate_ev(**args).approved)
