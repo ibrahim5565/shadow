@@ -23,7 +23,16 @@ def check_and_protect_open_positions(gateway=None, telegram=None) -> List[Dict[s
     """
     naked_found = []
     try:
-        positions = mt5.positions_get()
+        if gateway is None:
+            logger.critical(
+                "[NAKED POSITION] MT5Gateway is required to scope ownership and enforce execution policy; "
+                "no account-wide scan or order action will be attempted."
+            )
+            return []
+
+        # Gateway filters positions by Aegis MAGIC_NUMBER. Never manage manual
+        # trades or positions belonging to another EA.
+        positions = gateway.get_open_positions()
         if not positions:
             return []
 
