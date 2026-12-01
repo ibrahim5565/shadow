@@ -99,7 +99,7 @@ class TestPatternBacktestProbabilityCalibration(unittest.TestCase):
     def test_probability_provider_must_return_evidence_identifier(self):
         engine = PatternBacktestEngine(
             win_probability_provider=lambda **kwargs: {
-                "probability": 0.63, "evidence_id": "TEST_ONLY_CALIBRATION",
+                "probability": 0.63,
                 "sample_size": 100, "is_out_of_sample": True,
                 "training_cutoff_time": "2025-12-31T00:00:00+00:00",
             },
