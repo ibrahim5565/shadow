@@ -33,3 +33,10 @@ def test_main_marks_primary_and_queued_signals_only_after_gateway_fill():
     assert 'mark_candle_traded(sym, primary_cand.get("candle_timestamp"))' in main_source
     assert 'mark_candle_traded(sym, queued_cand.get("candle_timestamp"))' in main_source
     assert '"candle_timestamp": _closed_ct' in main_source
+
+
+def test_main_declares_gateway_candles_closed_only_and_uses_latest_timestamp():
+    main_source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    assert "candles_are_closed=True" in main_source
+    assert "_closed_ct = _extract_candle_time(candles_m5[-1])" in main_source
+    assert "forming_candle_time=NONE" in main_source
