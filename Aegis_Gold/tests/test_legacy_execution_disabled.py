@@ -86,6 +86,38 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         self.assertNotIn("subprocess.Popen", watchdog)
         self.assertNotIn("restart_mt5", watchdog)
 
+    def test_legacy_windows_launchers_cannot_start_watchdog_or_kill_global_python(self):
+        disabled_files = (
+            REPOSITORY_ROOT / "BOT_MANAGER.bat",
+            REPOSITORY_ROOT / "STOP_BOT_GRACEFUL.bat",
+            REPOSITORY_ROOT / "run_aegis.bat",
+            REPOSITORY_ROOT / "START_BOT_SILENT.vbs",
+            PROJECT_ROOT / "persistence" / "kill_aegis.bat",
+            PROJECT_ROOT / "persistence" / "start_persistent.bat",
+            PROJECT_ROOT / "create_shortcut.vbs",
+        )
+        for path in disabled_files:
+            with self.subTest(path=str(path)):
+                source = path.read_text(encoding="utf-8")
+                self.assertIn("BLOCKED", source)
+                self.assertNotIn("watchdog.py", source.lower())
+                self.assertNotIn("taskkill /im python.exe", source.lower())
+                self.assertNotIn("subprocess.Popen", source)
+
+    def test_approved_windows_launchers_are_one_shot_and_do_not_clear_locks(self):
+        launchers = (
+            PROJECT_ROOT / "START_AEGIS.bat",
+            PROJECT_ROOT / "start_bot.bat",
+            PROJECT_ROOT / "persistence" / "start_aegis.bat",
+        )
+        for path in launchers:
+            with self.subTest(path=str(path)):
+                source = path.read_text(encoding="utf-8").lower()
+                self.assertIn("start_aegis.py", source)
+                self.assertNotIn("watchdog.py", source)
+                self.assertNotIn("del /f", source)
+                self.assertNotIn("taskkill", source)
+
     def test_windows_emergency_stop_is_scoped_to_aegis_processes(self):
         stop_script = (PROJECT_ROOT / "STOP_AEGIS.bat").read_text(encoding="utf-8")
         start_script = (PROJECT_ROOT / "start_bot.bat").read_text(encoding="utf-8")
