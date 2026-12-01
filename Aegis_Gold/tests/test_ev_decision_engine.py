@@ -42,6 +42,8 @@ class TestEVEngineAndAssertions(unittest.TestCase):
             spread_pts=15.0,  # $0.15 spread cost
             point=0.01,
             slippage_pts=5.0, # $0.05 slippage cost
+            contract_size=100,
+            probability_evidence_id="TEST_ONLY_CALIBRATED_OOS",
         )
         self.assertTrue(res.approved)
         self.assertGreater(res.ev, 0.50)
@@ -59,6 +61,8 @@ class TestEVEngineAndAssertions(unittest.TestCase):
             lot_size=0.01,
             spread_pts=25.0,
             point=0.01,
+            contract_size=100,
+            probability_evidence_id="TEST_ONLY_CALIBRATED_OOS",
         )
         self.assertFalse(res.approved)
         self.assertLess(res.ev, 0.50)
@@ -124,3 +128,36 @@ class TestEVEngineAndAssertions(unittest.TestCase):
         )
         self.assertFalse(res.passed)
         self.assertTrue(any("trigger_time" in v for v in res.violations))
+
+
+    def test_ev_rejects_missing_probability_provenance(self):
+        res = self.ev_engine.evaluate_ev(
+            direction="BUY", entry_price=2015.0, sl_price=2010.0,
+            tp_price=2035.0, win_prob=0.65, symbol="XAUUSD",
+            lot_size=0.01, spread_pts=15.0, point=0.01,
+            slippage_pts=5.0, contract_size=100,
+        )
+        self.assertFalse(res.approved)
+        self.assertIn("Missing or invalid", res.reason)
+
+    def test_ev_rejects_missing_broker_contract_size(self):
+        res = self.ev_engine.evaluate_ev(
+            direction="BUY", entry_price=2015.0, sl_price=2010.0,
+            tp_price=2035.0, win_prob=0.65, symbol="XAUUSD",
+            lot_size=0.01, spread_pts=15.0, point=0.01,
+            slippage_pts=5.0,
+            probability_evidence_id="TEST_ONLY_CALIBRATED_OOS",
+        )
+        self.assertFalse(res.approved)
+        self.assertIn("contract size", res.reason.lower())
+
+    def test_ev_rejects_invalid_probability_without_clamping(self):
+        for bad_probability in (0.0, 1.0, -0.2, 1.2, float("nan"), float("inf")):
+            res = self.ev_engine.evaluate_ev(
+                direction="BUY", entry_price=2015.0, sl_price=2010.0,
+                tp_price=2035.0, win_prob=bad_probability, symbol="XAUUSD",
+                lot_size=0.01, spread_pts=15.0, point=0.01,
+                slippage_pts=5.0, contract_size=100,
+                probability_evidence_id="TEST_ONLY_CALIBRATED_OOS",
+            )
+            self.assertFalse(res.approved)
