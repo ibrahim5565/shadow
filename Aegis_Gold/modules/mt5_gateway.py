@@ -875,28 +875,37 @@ class MT5Gateway:
             return False
 
     def close_all_positions(self):
-        """Attempt to close owned positions and report only confirmed results."""
+        """Submit close requests for owned positions; acceptance is not position-state verification."""
         positions = self.get_open_positions()
         if not positions:
-            return {"requested": 0, "closed": 0, "blocked": 0}
+            return {"requested": 0, "accepted": 0, "not_accepted": 0}
 
-        closed = 0
+        accepted = 0
         for pos in positions:
             result = self.close_position(pos)
             if result is not None:
-                closed += 1
+                # TRADE_RETCODE_DONE confirms the request result, not a fresh
+                # positions_get() observation of the remaining account state.
+                accepted += 1
 
-        blocked = len(positions) - closed
-        if blocked == 0:
-            self._alert(f"✅ CLOSE-ALL CONFIRMED: {closed}/{len(positions)} positions closed")
-        elif closed == 0:
+        not_accepted = len(positions) - accepted
+        if not_accepted == 0:
             self._alert(
-                f"⛔ CLOSE-ALL NOT CONFIRMED: 0/{len(positions)} positions closed. "
+                f"✅ CLOSE REQUESTS ACCEPTED: {accepted}/{len(positions)}. "
+                "Verify the remaining positions in MT5."
+            )
+        elif accepted == 0:
+            self._alert(
+                f"⛔ NO CLOSE REQUESTS ACCEPTED: 0/{len(positions)}. "
                 "Execution may be disabled or requests rejected; verify positions in MT5."
             )
         else:
             self._alert(
-                f"⚠️ PARTIAL CLOSE: {closed}/{len(positions)} positions confirmed closed; "
-                f"{blocked} remain. Verify positions in MT5."
+                f"⚠️ PARTIAL CLOSE REQUEST ACCEPTANCE: {accepted}/{len(positions)} accepted; "
+                f"{not_accepted} rejected or blocked. Verify positions in MT5."
             )
-        return {"requested": len(positions), "closed": closed, "blocked": blocked}
+        return {
+            "requested": len(positions),
+            "accepted": accepted,
+            "not_accepted": not_accepted,
+        }
