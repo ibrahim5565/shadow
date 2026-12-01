@@ -135,6 +135,12 @@ class TestSLEnforcement(unittest.TestCase):
         self.assertFalse(self.gateway._order_result_accepted(types.SimpleNamespace(retcode=10006)))
         self.assertFalse(self.gateway._order_result_accepted(None))
 
+    def test_gateway_rejects_positions_not_owned_by_aegis(self):
+        magic = gateway_module.cfg.MAGIC_NUMBER
+        self.assertTrue(self.gateway._owns_position(types.SimpleNamespace(ticket=1, magic=magic)))
+        self.assertFalse(self.gateway._owns_position(types.SimpleNamespace(ticket=2, magic=magic + 1)))
+        self.assertFalse(self.gateway._owns_position(types.SimpleNamespace(ticket=3)))
+
 
 if __name__ == "__main__":
     unittest.main()
