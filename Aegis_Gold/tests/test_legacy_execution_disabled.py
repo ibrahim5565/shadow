@@ -94,6 +94,12 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
             REPOSITORY_ROOT / "START_BOT_SILENT.vbs",
             PROJECT_ROOT / "persistence" / "kill_aegis.bat",
             PROJECT_ROOT / "persistence" / "start_persistent.bat",
+            PROJECT_ROOT / "persistence" / "master_runner.bat",
+            PROJECT_ROOT / "KILL_ALL_PYTHON.bat",
+            PROJECT_ROOT / "INSTALL_AUTOSTART.bat",
+            PROJECT_ROOT / "START_BOT_NOW.bat",
+            PROJECT_ROOT / "START_CLEAN.bat",
+            PROJECT_ROOT / "START_SCALP_PRIORITY.bat",
             PROJECT_ROOT / "create_shortcut.vbs",
         )
         for path in disabled_files:
@@ -125,6 +131,8 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
         self.assertIn("IndexOf($root", stop_script)
         self.assertIn("-and", stop_script)
         self.assertNotIn("-or $_.CommandLine -match", stop_script)
+        self.assertNotIn("taskkill /im python.exe", stop_script.lower())
+        self.assertNotIn("del /f", stop_script.lower())
         self.assertIn('python "%~dp0start_aegis.py"', start_script)
         self.assertIn('python "%~dp0start_aegis.py"', restart_script)
 
