@@ -1897,9 +1897,17 @@ async def main_loop():
                             f"Close requests accepted: {close_result['accepted']}/{close_result['requested']}. "
                             "This is not confirmation that positions are closed; verify in MT5."
                         )
-                elif cmd == "/stop":  
-                    risk.stop_today = True
-                    telegram.send("⏹️ Trading stopped for today.")
+                elif cmd == "/stop":
+                    stopped = risk.manual_stop_today()
+                    if stopped:
+                        telegram.send(
+                            "⏹️ Trading stopped. A persistent risk lock was written; /resume cannot override it."
+                        )
+                    else:
+                        telegram.send(
+                            "⛔ Trading stopped in memory, but the lockfile could not be persisted. "
+                            "Do not restart Aegis until this is resolved."
+                        )
                 elif cmd == "/reconnect": 
                     gateway.reconnect()
                     telegram.send("✅ Reconnect command received.")
