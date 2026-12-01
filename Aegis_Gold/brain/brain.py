@@ -643,6 +643,20 @@ def verify_direction_integrity(decision) -> bool:
 # Main decision engine
 # ─────────────────────────────────────────────────────────────
 
+def mark_candle_traded(symbol: str, candle_timestamp) -> None:
+    """Mark a closed candle as traded only after MT5 confirms an accepted fill."""
+    if not symbol or candle_timestamp is None:
+        return
+    if not hasattr(_decide_impl, "_analyzed_candles"):
+        _decide_impl._analyzed_candles = {}
+    if not hasattr(_decide_impl, "_traded_candles"):
+        _decide_impl._traded_candles = {}
+    _decide_impl._processed_candles = _decide_impl._traded_candles
+    key = f"{symbol}_{candle_timestamp}"
+    _decide_impl._traded_candles[key] = time.time()
+    _decide_impl._processed_candles[key] = time.time()
+
+
 def _emit_decision_trace(symbol, gate, decision) -> None:
     """Measurement-only trace of the final decision (no behavior change).
 
@@ -993,10 +1007,8 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
         current_equity=float(account.get("equity")) if isinstance(account, dict) and account.get("equity") is not None else 0.0,
     )
 
-    # Mark candle as TRADED only when TRADE decision is created (Requirement 8)
-    if candle_key is not None and decision.action == "TRADE":
-        _decide_impl._traded_candles[candle_key] = time.time()
-        _decide_impl._processed_candles[candle_key] = time.time()
+    # Candle is marked TRADED only after the broker confirms a full/partial fill.
+    # Creating a signal or attempting a blocked/rejected order is not a trade.
 
     _emit_decision_trace(symbol, "PATTERN_ENGINE", decision)
     return decision
