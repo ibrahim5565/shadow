@@ -110,17 +110,20 @@ def make_candidate(**overrides):
 
 
 class AllowRiskManager:
-    def can_trade(self):
-        return True
+    def can_trade(self, session="LONDON", symbol="", direction="", current_equity=0.0):
+        return current_equity > 0
+
+    def is_daily_loss_limit_reached(self, current_equity):
+        return False
 
 
-class BlockRiskManager:
-    def can_trade(self):
+class BlockRiskManager(AllowRiskManager):
+    def can_trade(self, session="LONDON", symbol="", direction="", current_equity=0.0):
         return False
 
 
 class DailyLossRiskManager(AllowRiskManager):
-    def daily_loss_limit_hit(self):
+    def is_daily_loss_limit_reached(self, current_equity):
         return True
 
 
@@ -254,8 +257,8 @@ class TestCandidateRankingEngine(unittest.TestCase):
 # 3. AuthorizationBuilder gates — every WAIT_* reason code
 # ===========================================================================
 
-AUTH_KW = dict(risk_mgr=None, spread_pts=20.0, point=0.01,
-               anti_duplicate_engine=None)
+AUTH_KW = dict(risk_mgr=AllowRiskManager(), spread_pts=20.0, point=0.01,
+               anti_duplicate_engine=None, session="LONDON", current_equity=10000.0)
 
 
 def _auth(candidate, decision_timestamp=None, **kw):
@@ -263,7 +266,8 @@ def _auth(candidate, decision_timestamp=None, **kw):
     args.update(kw)
     return build_trade_authorization(
         candidate, args["risk_mgr"], args["spread_pts"], args["point"],
-        decision_timestamp or now_iso(), args["anti_duplicate_engine"])
+        decision_timestamp or now_iso(), args["anti_duplicate_engine"],
+        session=args["session"], current_equity=args["current_equity"])
 
 
 class TestAuthorizationBuilderGates(unittest.TestCase):
@@ -349,13 +353,26 @@ class TestAuthorizationBuilderGates(unittest.TestCase):
         self.assertTrue(_auth(make_candidate(symbol="EURUSD",
                                              sl_points=40)).authorized)
 
-    def test_lot_bounds_enforced(self):
-        # spread_pts=0 disables the earlier spread gate (lot multiplies into it)
-        for bad in (0.0, 11.0, -0.05):
+    def test_lot_bounds_enforced_by_configured_symbol_cap(self):
+        for bad in (0.0, 0.005, 0.02, 11.0, -0.05):
             c = make_candidate(lot=bad)
-            self.assertIsNone(_auth(c, spread_pts=0.0))
+            self.assertIsNone(_auth(c, spread_pts=20.0))
             self.assertEqual(c.wait_reason, ab.WAIT_LOT_INVALID)
-        self.assertTrue(_auth(make_candidate(lot=10.0), spread_pts=0.0).authorized)
+        self.assertTrue(_auth(make_candidate(lot=0.01), spread_pts=20.0).authorized)
+
+    def test_missing_risk_manager_or_account_equity_blocks(self):
+        c = make_candidate()
+        self.assertIsNone(_auth(c, risk_mgr=None))
+        self.assertEqual(c.wait_reason, ab.WAIT_RISK_LIMIT)
+        c2 = make_candidate()
+        self.assertIsNone(_auth(c2, current_equity=0.0))
+        self.assertEqual(c2.wait_reason, ab.WAIT_RISK_LIMIT)
+
+    def test_missing_or_invalid_spread_blocks(self):
+        for bad in (0.0, -1.0, float("nan"), float("inf")):
+            c = make_candidate()
+            self.assertIsNone(_auth(c, spread_pts=bad))
+            self.assertIn(c.wait_reason, (ab.WAIT_SPREAD_TOO_HIGH, ab.WAIT_RISK_LIMIT))
 
     def test_macro_contradiction_blocks_and_neutral_passes(self):
         for bias, d in (("STRONG_BEARISH", "BUY"), ("BEARISH", "BUY"),
@@ -544,8 +561,11 @@ class TestGPTBrainSafety(unittest.TestCase):
 if BRAIN_OK:
 
     class ExplodingRiskManager:
-        def can_trade(self):
+        def can_trade(self, **kwargs):
             raise RuntimeError("boom")
+
+        def is_daily_loss_limit_reached(self, current_equity):
+            return False
 
     class TestAttachAuthorizationIntegration(unittest.TestCase):
 
@@ -560,9 +580,10 @@ if BRAIN_OK:
 
         def _attach(self, decision=None, **kw):
             args = dict(symbol="XAUUSD", candles_m5=make_flat_candles(),
-                        spread=20.0, point=0.01, risk_mgr=None, lot=0.01,
+                        spread=20.0, point=0.01, risk_mgr=AllowRiskManager(), lot=0.01,
                         macro_bias="BULLISH", source_path="PATH_2",
-                        signal_type="SMALL_BREAKOUT")
+                        signal_type="SMALL_BREAKOUT", session="LONDON",
+                        current_equity=10000.0)
             args.update(kw)
             return _attach_authorization(decision or self._trade_decision(),
                                          **args)
@@ -612,10 +633,11 @@ if BRAIN_OK:
             self.assertEqual(out2.action, "WAIT")
             self.assertIn(ab.WAIT_DUPLICATE_SIGNAL, out2.reason)
 
-        def test_risk_manager_exception_is_fail_safe_not_fatal(self):
+        def test_risk_manager_exception_fails_closed(self):
             out = self._attach(risk_mgr=ExplodingRiskManager())
-            self.assertEqual(out.action, "TRADE")        # gate swallowed error
-            self.assertTrue(out.trade_authorization.authorized)
+            self.assertEqual(out.action, "WAIT")
+            self.assertIn(ab.WAIT_RISK_LIMIT, out.reason)
+            self.assertFalse(getattr(out, "trade_authorization", None))
 
 
 if __name__ == "__main__":
