@@ -256,12 +256,27 @@ class RiskManager:
 
     # ── LAYER 4: Consecutive Loss Pause ───────────────────────
 
-    def on_trade_close(self, pnl_points: float):
-        self.recent_pnls.append(pnl_points)
-        if pnl_points > 0:
+    def on_trade_close(self, pnl_usd: float):
+        """Update risk outcomes from realized net P&L in account currency (USD).
+
+        The same net-USD series feeds CVaR, whose configured limit is also USD.
+        Price points are useful diagnostics but are not a valid substitute for
+        commission- and swap-adjusted realized P&L.
+        """
+        try:
+            pnl_usd = float(pnl_usd)
+        except (TypeError, ValueError, OverflowError):
+            logger.error("[RISK] Invalid net P&L; skipping outcome accounting.")
+            return
+        if not math.isfinite(pnl_usd):
+            logger.error("[RISK] Non-finite net P&L; skipping outcome accounting.")
+            return
+
+        self.recent_pnls.append(pnl_usd)
+        if pnl_usd > 0:
             self.consecutive_losses = 0
             self.today_wins        += 1
-        elif pnl_points < 0:
+        elif pnl_usd < 0:
             self.consecutive_losses += 1
             self.today_losses       += 1
             self.last_loss_time     = time.time()  # Track loss time for cooldown
@@ -269,13 +284,12 @@ class RiskManager:
                 self.is_paused = True
                 self.pause_until = time.time() + cfg.COOLDOWN_AFTER_CONSEC_LOSSES
                 self._alert(
-                    f"⏸ PAUSE — {self.consecutive_losses} consecutive losses.\n"
-                    f"Cooling down for {cfg.COOLDOWN_AFTER_CONSEC_LOSSES}s.\n"
+                    f"⏸ PAUSE — {self.consecutive_losses} consecutive losses.\\n"
+                    f"Cooling down for {cfg.COOLDOWN_AFTER_CONSEC_LOSSES}s.\\n"
                     f"Send /resume to override."
                 )
         else:
-            # A breakeven is neither a win nor a loss and must not reset or
-            # increment the consecutive-loss counter.
+            # Net breakeven is neutral: preserve both streak counters.
             logger.info("Breakeven close recorded; win/loss counters unchanged.")
 
     def check_auto_resume(self):
