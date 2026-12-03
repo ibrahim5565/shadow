@@ -336,7 +336,7 @@ class MLEnsemble:
             self.neural_net = trained["NeuralNet"]
             self.logistic = trained["LogisticRegression"]
             self.scaler = None  # each fitted Pipeline owns its training-only scaler
-            self._save_models()
+            self._save_models(filename="ml_ensemble_candidate.pkl")
 
             self.recent_accuracy = float(np.mean([m.accuracy for m in metrics]))
             self.recent_precision = float(np.mean([m.precision for m in metrics]))
@@ -444,9 +444,6 @@ class MLEnsemble:
 
         # Normalise profit magnitude to [0, 1] range for numerical stability
         abs_profits = np.abs(profits)
-        max_profit  = abs_profits.max() if abs_profits.max() > 0 else 1.0
-        norm_profits = abs_profits / max_profit
-
         # Return raw absolute P&L magnitudes. The caller normalizes using the
         # chronological development partition only, never the final test.
         sample_weights = abs_profits
@@ -626,10 +623,10 @@ class MLEnsemble:
             expected_win_rate=win_prob
         )
     
-    def _save_models(self):
-        """Save trained models to disk."""
+    def _save_models(self, filename: Optional[str] = None):
+        """Save a candidate artifact without overwriting the active model by default."""
         try:
-            model_file = self.model_dir / self.model_filename
+            model_file = self.model_dir / (filename or self.model_filename)
             with open(model_file, 'wb') as f:
                 pickle.dump({
                     'gradient_boost': self.gradient_boost,
