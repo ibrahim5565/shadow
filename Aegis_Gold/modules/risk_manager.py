@@ -284,8 +284,8 @@ class RiskManager:
                 self.is_paused = True
                 self.pause_until = time.time() + cfg.COOLDOWN_AFTER_CONSEC_LOSSES
                 self._alert(
-                    f"⏸ PAUSE — {self.consecutive_losses} consecutive losses.\\n"
-                    f"Cooling down for {cfg.COOLDOWN_AFTER_CONSEC_LOSSES}s.\\n"
+                    f"⏸ PAUSE — {self.consecutive_losses} consecutive losses.\n"
+                    f"Cooling down for {cfg.COOLDOWN_AFTER_CONSEC_LOSSES}s.\n"
                     f"Send /resume to override."
                 )
         else:
