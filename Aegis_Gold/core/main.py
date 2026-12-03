@@ -1265,12 +1265,12 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
         risk.manual_pause = True
         
     streak_state = load_streak_state()
-    if pnl_usd > 0.05:
+    if pnl_usd > 0:
         outcome = "WIN"
         cooldown_duration = getattr(cfg, 'COOLDOWN_WIN_SEC', 60)
         streak_state["consecutive_wins"] += 1
         streak_state["consecutive_losses"] = 0
-    elif pnl_usd < -0.05:
+    elif pnl_usd < 0:
         outcome = "LOSS"
         cooldown_duration = getattr(cfg, 'COOLDOWN_LOSS_SEC', 120)
         streak_state["consecutive_losses"] += 1
