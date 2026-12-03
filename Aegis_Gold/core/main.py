@@ -1249,8 +1249,9 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
         else:
             logger.info("Trade #%s is breakeven; excluding it from win/loss learning labels.", ticket)
         
-    # Update RiskManager daily/consecutive stats
-    risk.on_trade_close(pnl_points)
+    # Risk streaks and CVaR must use realized net USD P&L, including
+    # commission and swap; raw price points are not comparable to USD limits.
+    risk.on_trade_close(pnl_usd)
     
     win_loss_code = 1 if pnl_usd > 0 else (-1 if pnl_usd < 0 else 0)
     perf.log_trade_close(ticket, exit_price, pnl_usd, pnl_points, duration_sec,
@@ -1277,8 +1278,7 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
     else:
         outcome = "BREAKEVEN"
         cooldown_duration = getattr(cfg, 'COOLDOWN_BE_SEC', 60)
-        streak_state["consecutive_losses"] = 0
-        streak_state["consecutive_wins"] = 0
+        # A neutral close must not erase either the prior win or loss streak.
 
     streak_state["last_trade_result"] = outcome
     streak_state["cooldown_until"] = time.time() + cooldown_duration
