@@ -1,0 +1,80 @@
+"""Regression tests for chronological ML and calibration safeguards."""
+
+import csv
+
+import numpy as np
+import pytest
+
+
+def test_ml_scaler_is_fitted_only_on_development_partition():
+    pytest.importorskip("sklearn")
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import TimeSeriesSplit
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+    from brain.ml_ensemble import MLEnsemble
+
+    x_train = np.column_stack([np.arange(90, dtype=float), np.arange(90, dtype=float) * 2])
+    y_train = np.array([0, 1] * 45)
+    weights = np.ones(len(y_train))
+    x_test = np.full((30, 2), 10000.0)
+    y_test = np.array([0, 1] * 15)
+    model = Pipeline([
+        ("scaler", StandardScaler()),
+        ("model", LogisticRegression(max_iter=200)),
+    ])
+
+    MLEnsemble._train_with_cv(
+        None, model, x_train, y_train, weights,
+        TimeSeriesSplit(n_splits=3), "test", X_test=x_test, y_test=y_test,
+    )
+
+    # If the holdout were included in preprocessing, this mean would be huge.
+    assert np.allclose(model.named_steps["scaler"].mean_, x_train.mean(axis=0))
+
+
+def test_xgboost_journal_loader_uses_net_usd_and_chronological_order(tmp_path, monkeypatch):
+    from models import retrain as retrain_module
+
+    journal = tmp_path / "journal.csv"
+    fields = ["timestamp", "pnl_usd", "pnl_points", "signal_score", "spread_at_entry", "direction", "session"]
+    rows = [
+        {"timestamp": "2026-02-02T00:00:00+00:00", "pnl_usd": "-2.0", "pnl_points": "99", "signal_score": "70", "spread_at_entry": "20", "direction": "SELL", "session": "LONDON"},
+        {"timestamp": "2026-02-01T00:00:00+00:00", "pnl_usd": "1.0", "pnl_points": "-99", "signal_score": "60", "spread_at_entry": "10", "direction": "BUY", "session": "NY"},
+    ]
+    with journal.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    monkeypatch.setattr(retrain_module, "JOURNAL_PATH", str(journal))
+    features, labels, pnls = retrain_module.load_journal_data()
+
+    assert labels == [1, 0]
+    assert pnls == [1.0, -2.0]
+    assert features[0][0] == pytest.approx(0.60)
+    assert features[0][1] == 1.0
+
+
+def test_calibration_refuses_to_generate_synthetic_observations(tmp_path, monkeypatch):
+    from brain import train_calibration
+
+    monkeypatch.setattr(train_calibration, "ATTRIBUTION_DB", tmp_path / "missing.db")
+    journal = tmp_path / "journal.csv"
+    with journal.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["signal_score", "pnl_usd"])
+        writer.writeheader()
+        for _ in range(25):
+            writer.writerow({"signal_score": 75, "pnl_usd": 1.0})
+    monkeypatch.setattr(train_calibration, "JOURNAL_CSV", journal)
+
+    confidences, outcomes = train_calibration.load_trade_calibration_data()
+
+    assert len(confidences) == 0
+    assert len(outcomes) == 0
+
+
+def test_ml_minimum_training_size_is_at_least_300():
+    from config import settings
+
+    assert settings.ML_MIN_TRAINING_DATA >= 300
