@@ -192,20 +192,21 @@ class MLEnsemble:
             return self._rule_based_prediction(features)
         
         try:
-            # Convert features to array
+            # Pipelines own their scaler, fitted only on their training partition.
+            # Legacy pickles retain the previous shared-scaler inference path.
             X = self._features_to_array(features)
-            X_scaled = self.scaler.transform([X])
-            
-            # Get predictions from each model
-            gb_prob = self.gradient_boost.predict_proba(X_scaled)[0][1]  # P(win)
-            rf_prob = self.random_forest.predict_proba(X_scaled)[0][1]
-            # Neural net is now a Pipeline - pass raw X (Pipeline has its own scaler)
-            if hasattr(self.neural_net, "named_steps"):
-                nn_prob = self.neural_net.predict_proba([X])[0][1]
-            else:
-                nn_prob = self.neural_net.predict_proba(X_scaled)[0][1]
-            lr_prob = self.logistic.predict_proba(X_scaled)[0][1]
-            
+            def _prob(model):
+                if hasattr(model, "named_steps"):
+                    return float(model.predict_proba([X])[0][1])
+                if self.scaler is None:
+                    raise RuntimeError("Legacy model has no fitted scaler")
+                return float(model.predict_proba(self.scaler.transform([X]))[0][1])
+
+            gb_prob = _prob(self.gradient_boost)
+            rf_prob = _prob(self.random_forest)
+            nn_prob = _prob(self.neural_net)
+            lr_prob = _prob(self.logistic)
+
             # Weighted ensemble voting
             ensemble_prob = (
                 gb_prob * self.model_weights["gradient_boost"] +
