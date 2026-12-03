@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - "aegis/safety-hardening"
+      - "audit/fix-overfit-2026-12-03"
   pull_request:
     branches:
       - "shadow"
+      - "aegis/safety-hardening"
 
 jobs:
   static-and-regression:
@@ -19,7 +21,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip pytest numpy pandas scipy psutil python-dotenv requests urllib3
+        run: python -m pip install --upgrade pip pytest numpy pandas scipy psutil python-dotenv requests urllib3 scikit-learn
       - name: Compile application packages and legacy guards
         run: |
           python -m compileall -q Aegis_Gold/brain
@@ -53,4 +55,5 @@ jobs:
             Aegis_Gold/tests/test_walk_forward_validator.py \
             Aegis_Gold/tests/test_pattern_outcome_tracker.py \
             Aegis_Gold/tests/test_trade_history_guard.py \
-            Aegis_Gold/tests/test_breakeven_accounting.py
+            Aegis_Gold/tests/test_breakeven_accounting.py \
+            Aegis_Gold/tests/test_overfit_controls.py

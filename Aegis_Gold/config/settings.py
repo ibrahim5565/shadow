@@ -151,7 +151,7 @@ INSTITUTIONAL_AI_AUTO_TRAIN = True  # Auto-train in background
 
 # ML Ensemble
 ML_RETRAIN_INTERVAL = 50  # Retrain every 50 trades
-ML_MIN_TRAINING_DATA = 20  # Start training after 20 trades (reduced from 100)
+ML_MIN_TRAINING_DATA = 300  # Minimum completed real trades; enforced by brain/ml_ensemble.py
 ML_USE_GPU = True  # Enable GPU acceleration for training
 ML_BATCH_SIZE = 32  # Batch size for GPU training
 
