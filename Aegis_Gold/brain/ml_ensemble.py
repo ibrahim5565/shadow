@@ -257,181 +257,143 @@ class MLEnsemble:
             return self._rule_based_prediction(features)
     
     def train(self, trade_memory_db) -> List[TrainingMetrics]:
-        """
-        Train all models in ensemble using trade memory database.
-
-        Models are trained with profit-factor-aware sample weighting:
-        high-profit trades and large-loss trades get higher weight so the
-        ensemble optimizes for PF rather than raw accuracy.
-
-        Args:
-            trade_memory_db: TradeMemoryDatabase instance
-
-        Returns:
-            List of training metrics for each model
+        """Train chronologically, validate by expanding-window CV, and reserve
+        the latest 20% as an untouched final test partition.
         """
         if not SKLEARN_AVAILABLE:
             logger.warning("scikit-learn not available. Skipping ML training.")
             return []
 
         try:
-            logger.info("[ML] Starting ML ensemble training (PF-optimised)...")
-
-            # Load training data from trade memory
-            trades = trade_memory_db.get_recent_trades(limit=5000)
-
-            if len(trades) < 100:
-                logger.warning(f"Insufficient training data: {len(trades)} trades. Need at least 100.")
-                return []
-
-            # Prepare features, labels, and PF-aware sample weights
-            X, y, sample_weights = self._prepare_training_data(trades)
-
-            if len(X) < 100:
-                logger.warning("Not enough valid training samples after preparation")
-                return []
-
-            # Scale features
-            self.scaler = StandardScaler()
-            X_scaled = self.scaler.fit_transform(X)
-
-            # Time-series split (no future leakage)
-            tscv = TimeSeriesSplit(n_splits=3)
-
-            # Train each model
-            metrics = []
-
-            # 1. Gradient Boosting
-            logger.info("Training Gradient Boosting (PF-weighted)...")
-            start_time = datetime.now()
-            self.gradient_boost = GradientBoostingClassifier(
-                n_estimators=100,
-                learning_rate=0.1,
-                max_depth=5,
-                random_state=42
-            )
-            gb_metrics = self._train_with_cv(self.gradient_boost, X_scaled, y, sample_weights, tscv, "GradientBoosting")
-            metrics.append(gb_metrics)
-
-            # 2. Random Forest
-            logger.info("Training Random Forest (PF-weighted)...")
-            self.random_forest = RandomForestClassifier(
-                n_estimators=100,
-                max_depth=10,
-                random_state=42
-            )
-            rf_metrics = self._train_with_cv(self.random_forest, X_scaled, y, sample_weights, tscv, "RandomForest")
-            metrics.append(rf_metrics)
-
-            # 3. Neural Network
-            # FIX: Use Pipeline with StandardScaler, early stopping, and
-            # convergence diagnostics to prevent ConvergenceWarning.
-            logger.info("Training Neural Network (PF-weighted)...")
+            from config import settings as cfg
             from sklearn.pipeline import Pipeline
-            self.neural_net = Pipeline([
-                ("scaler", StandardScaler()),
-                ("model", MLPClassifier(
-                    hidden_layer_sizes=(64, 32),
-                    activation='relu',
-                    max_iter=1000,          # Increased from 200 to allow convergence
-                    early_stopping=True,    # Stop when validation score stops improving
-                    validation_fraction=0.15,
-                    n_iter_no_change=20,    # Patience for early stopping
-                    learning_rate_init=0.001,
-                    random_state=42,
-                    verbose=False,
-                ))
-            ])
-            nn_metrics = self._train_with_cv(self.neural_net, X_scaled, y, sample_weights, tscv, "NeuralNet")
-            metrics.append(nn_metrics)
 
-            # 4. Logistic Regression
-            logger.info("Training Logistic Regression (PF-weighted)...")
-            self.logistic = LogisticRegression(
-                max_iter=500,
-                random_state=42
-            )
-            lr_metrics = self._train_with_cv(self.logistic, X_scaled, y, sample_weights, tscv, "LogisticRegression")
-            metrics.append(lr_metrics)
+            min_samples = max(300, int(getattr(cfg, "ML_MIN_TRAINING_DATA", 300)))
+            trades_desc = trade_memory_db.get_recent_trades(limit=5000)
+            if len(trades_desc) < min_samples:
+                logger.warning("Insufficient ML history: %d trades; require %d.", len(trades_desc), min_samples)
+                return []
 
-            # Save models
+            # trade_memory.get_recent_trades() orders entry_time DESC; restore
+            # oldest-to-newest order before chronological partitioning.
+            trades = list(reversed(trades_desc))
+            X, y, sample_weights = self._prepare_training_data(trades)
+            if len(X) < min_samples or len(np.unique(y)) != 2:
+                logger.warning("ML training skipped: require %d valid samples containing both outcome classes.", min_samples)
+                return []
+
+            split = int(len(X) * 0.80)
+            X_train, X_test = X[:split], X[split:]
+            y_train, y_test = y[:split], y[split:]
+            w_train = sample_weights[:split]
+            if len(X_test) < 30 or len(np.unique(y_train)) != 2 or len(np.unique(y_test)) != 2:
+                logger.warning("ML training skipped: chronological partitions require at least 30 test samples and both classes.")
+                return []
+
+            tscv = TimeSeriesSplit(n_splits=3)
+            model_specs = [
+                ("GradientBoosting", Pipeline([
+                    ("scaler", StandardScaler()),
+                    ("model", GradientBoostingClassifier(n_estimators=100, learning_rate=0.05, max_depth=3, random_state=42)),
+                ])),
+                ("RandomForest", Pipeline([
+                    ("scaler", StandardScaler()),
+                    ("model", RandomForestClassifier(n_estimators=100, max_depth=6, min_samples_leaf=5, random_state=42)),
+                ])),
+                ("NeuralNet", Pipeline([
+                    ("scaler", StandardScaler()),
+                    ("model", MLPClassifier(
+                        hidden_layer_sizes=(32,), activation="relu", max_iter=500,
+                        early_stopping=True, validation_fraction=0.15,
+                        n_iter_no_change=15, learning_rate_init=0.001,
+                        alpha=0.01, random_state=42, verbose=False,
+                    )),
+                ])),
+                ("LogisticRegression", Pipeline([
+                    ("scaler", StandardScaler()),
+                    ("model", LogisticRegression(max_iter=500, C=0.5, random_state=42)),
+                ])),
+            ]
+
+            trained = {}
+            metrics = []
+            for name, model in model_specs:
+                result = self._train_with_cv(
+                    model, X_train, y_train, w_train, tscv, name,
+                    X_test=X_test, y_test=y_test,
+                )
+                metrics.append(result)
+                trained[name] = model
+
+            self.gradient_boost = trained["GradientBoosting"]
+            self.random_forest = trained["RandomForest"]
+            self.neural_net = trained["NeuralNet"]
+            self.logistic = trained["LogisticRegression"]
+            self.scaler = None  # each fitted Pipeline owns its training-only scaler
             self._save_models()
 
-            # Update recent accuracy
-            self.recent_accuracy = np.mean([m.accuracy for m in metrics])
-            self.recent_precision = np.mean([m.precision for m in metrics])
-
-            logger.info(f"[OK] ML ensemble training complete. Avg Accuracy: {self.recent_accuracy:.2%}")
-
+            self.recent_accuracy = float(np.mean([m.accuracy for m in metrics]))
+            self.recent_precision = float(np.mean([m.precision for m in metrics]))
+            logger.info(
+                "[ML] CV complete; holdout metrics logged once per model. "
+                "Final models remain fitted on the first 80%% only."
+            )
             return metrics
 
-        except Exception as e:
-            logger.error(f"[FAIL] ML training failed: {e}")
+        except Exception as exc:
+            logger.exception("[ML] Training failed; previous model artifacts are retained: %s", exc)
             return []
-    
-    def _train_with_cv(self, model, X, y, sample_weights, cv, model_name: str) -> TrainingMetrics:
-        """
-        Train model with cross-validation and profit-factor-aware sample weights.
 
-        Note: Not all sklearn models support sample_weight in fit(). For those that
-        do (GB, RF, LogReg), we pass the weights. For those that don't (MLP), we
-        skip the weights but still use the PF-weighted data split.
-        """
+    def _train_with_cv(
+        self, model, X, y, sample_weights, cv, model_name: str,
+        X_test=None, y_test=None,
+    ) -> TrainingMetrics:
+        """Fit preprocessing separately in each chronological CV fold."""
         start_time = datetime.now()
-
-        accuracies = []
-        precisions = []
-        recalls = []
-        f1_scores = []
-
-        # Check if model is a Pipeline (has named_steps)
-        is_pipeline = hasattr(model, "named_steps")
+        accuracies, precisions, recalls, f1_scores = [], [], [], []
 
         for train_idx, val_idx in cv.split(X):
-            X_train, X_val = X[train_idx], X[val_idx]
-            y_train, y_val = y[train_idx], y[val_idx]
-            w_train = sample_weights[train_idx]
-
-            # Try to fit with sample_weight if the model supports it
+            X_fold_train, X_fold_val = X[train_idx], X[val_idx]
+            y_fold_train, y_fold_val = y[train_idx], y[val_idx]
+            weights_fold = sample_weights[train_idx]
             try:
-                if is_pipeline:
-                    # Pipeline: pass sample_weight to final estimator via model__sample_weight
-                    model.fit(X_train, y_train, model__sample_weight=w_train)
-                else:
-                    model.fit(X_train, y_train, sample_weight=w_train)
+                model.fit(X_fold_train, y_fold_train, model__sample_weight=weights_fold)
             except TypeError:
-                # Model doesn't support sample_weight (e.g. MLPClassifier)
-                model.fit(X_train, y_train)
+                model.fit(X_fold_train, y_fold_train)
 
-            y_pred = model.predict(X_val)
+            y_pred = model.predict(X_fold_val)
+            accuracies.append(accuracy_score(y_fold_val, y_pred))
+            precisions.append(precision_score(y_fold_val, y_pred, zero_division=0))
+            recalls.append(recall_score(y_fold_val, y_pred, zero_division=0))
+            f1_scores.append(f1_score(y_fold_val, y_pred, zero_division=0))
 
-            accuracies.append(accuracy_score(y_val, y_pred))
-            precisions.append(precision_score(y_val, y_pred, zero_division=0))
-            recalls.append(recall_score(y_val, y_pred, zero_division=0))
-            f1_scores.append(f1_score(y_val, y_pred, zero_division=0))
-
-        # Final fit on all data
+        # Fit the deployable estimator on development data only.
         try:
-            if is_pipeline:
-                model.fit(X, y, model__sample_weight=sample_weights)
-            else:
-                model.fit(X, y, sample_weight=sample_weights)
+            model.fit(X, y, model__sample_weight=sample_weights)
         except TypeError:
             model.fit(X, y)
 
-        training_time = (datetime.now() - start_time).total_seconds()
+        if X_test is not None and y_test is not None:
+            test_pred = model.predict(X_test)
+            logger.info(
+                "[ML FINAL HOLDOUT] %s n=%d accuracy=%.4f precision=%.4f "
+                "(holdout was not used for fitting or selection)",
+                model_name, len(y_test),
+                accuracy_score(y_test, test_pred),
+                precision_score(y_test, test_pred, zero_division=0),
+            )
 
         return TrainingMetrics(
             model_name=model_name,
-            accuracy=np.mean(accuracies),
-            precision=np.mean(precisions),
-            recall=np.mean(recalls),
-            f1_score=np.mean(f1_scores),
+            accuracy=float(np.mean(accuracies)),
+            precision=float(np.mean(precisions)),
+            recall=float(np.mean(recalls)),
+            f1_score=float(np.mean(f1_scores)),
             training_samples=len(X),
-            training_time=training_time,
-            last_trained=datetime.now().isoformat()
+            training_time=(datetime.now() - start_time).total_seconds(),
+            last_trained=datetime.now().isoformat(),
         )
-    
+
     def _prepare_training_data(self, trades: List[Dict]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Convert trade records to feature matrix X, labels y, and profit-factor sample weights.
