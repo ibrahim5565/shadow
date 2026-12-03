@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 logger = logging.getLogger("aegis.retrain")
 
 JOURNAL_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "journal.csv")
-MODEL_PATH = os.path.join(os.path.dirname(__file__), "xgboost_model.json")
+MODEL_PATH = os.path.join(os.path.dirname(__file__), "xgboost_model.candidate.json")
 MIN_TRADES = 300
 
 
