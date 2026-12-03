@@ -285,7 +285,12 @@ class MLEnsemble:
             split = int(len(X) * 0.80)
             X_train, X_test = X[:split], X[split:]
             y_train, y_test = y[:split], y[split:]
-            w_train = sample_weights[:split]
+            # Normalize weights using development P&L only, not the final test.
+            train_weight_scale = float(np.max(sample_weights[:split]))
+            if not np.isfinite(train_weight_scale) or train_weight_scale <= 0:
+                logger.warning("ML training skipped: invalid training sample-weight scale.")
+                return []
+            w_train = 0.1 + sample_weights[:split] / train_weight_scale
             if len(X_test) < 30 or len(np.unique(y_train)) != 2 or len(np.unique(y_test)) != 2:
                 logger.warning("ML training skipped: chronological partitions require at least 30 test samples and both classes.")
                 return []
@@ -304,8 +309,9 @@ class MLEnsemble:
                     ("scaler", StandardScaler()),
                     ("model", MLPClassifier(
                         hidden_layer_sizes=(32,), activation="relu", max_iter=500,
-                        early_stopping=True, validation_fraction=0.15,
-                        n_iter_no_change=15, learning_rate_init=0.001,
+                        # Built-in MLP early stopping randomly splits samples,
+                        # which is unsuitable for ordered trade observations.
+                        early_stopping=False, learning_rate_init=0.001,
                         alpha=0.01, random_state=42, verbose=False,
                     )),
                 ])),
@@ -441,11 +447,9 @@ class MLEnsemble:
         max_profit  = abs_profits.max() if abs_profits.max() > 0 else 1.0
         norm_profits = abs_profits / max_profit
 
-        # Sample weight = profit magnitude contribution
-        # Wins: weight by profit size (big wins matter more)
-        # Losses: weight by loss size (big losses matter more — we want to learn to avoid them)
-        # Add small base weight (0.1) so no sample has zero weight
-        sample_weights = 0.1 + norm_profits
+        # Return raw absolute P&L magnitudes. The caller normalizes using the
+        # chronological development partition only, never the final test.
+        sample_weights = abs_profits
 
         logger.info(f"[ML] Profit-factor sample weighting: mean={sample_weights.mean():.3f}, "
                     f"max={sample_weights.max():.3f}, gross PF={gross_profit/gross_loss if gross_loss > 0 else float('inf'):.3f}")
