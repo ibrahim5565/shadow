@@ -52,9 +52,13 @@ def load_journal_data():
                     continue
                 dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
 
-                velocity = float(row.get("velocity_tps") or 0.0)
-                momentum = float(row.get("momentum_score") or 0.0)
+                # Only use fields actually present in the main journal schema
+                # and known at entry. Do not fabricate absent velocity/momentum.
+                signal_score = float(row.get("signal_score") or 0.0)
                 spread = float(row.get("spread_at_entry") or 0.0)
+                direction = {"BUY": 1.0, "SELL": -1.0}.get(
+                    str(row.get("direction", "")).upper(), 0.0
+                )
                 session = row.get("session", "UNKNOWN")
                 session_val = {
                     "LONDON": 1.0, "NY": 0.8, "OVERLAP": 0.9, "ASIAN": 0.5,
@@ -63,7 +67,7 @@ def load_journal_data():
                 time_sin = math.sin(2 * math.pi * hour / 24)
                 time_cos = math.cos(2 * math.pi * hour / 24)
 
-                features = [velocity, momentum, spread, session_val, time_sin, time_cos]
+                features = [signal_score / 100.0, direction, spread, session_val, time_sin, time_cos]
                 if not all(math.isfinite(value) for value in features):
                     continue
                 records.append((dt, features, 1 if pnl > 0 else 0, pnl))
