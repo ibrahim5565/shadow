@@ -192,9 +192,11 @@ def log_trade_close(ticket, exit_price, profit_usd, profit_pips, duration_sec, p
     try:
         from brain.model_reliability import ModelReliabilityTracker
         mrt = ModelReliabilityTracker()
-        won = bool(profit_usd > 0 or win_loss == 1)
-        for engine_key in ["quant", "kronos", "ml_ev", "smc", "rl", "omega", "statistical"]:
-            mrt.record_outcome(engine_key, won=won, pnl=float(profit_usd))
+        # A zero-PnL close is neutral: do not train model reliability as a loss.
+        if float(profit_usd) != 0.0:
+            won = float(profit_usd) > 0.0
+            for engine_key in ["quant", "kronos", "ml_ev", "smc", "rl", "omega", "statistical"]:
+                mrt.record_outcome(engine_key, won=won, pnl=float(profit_usd))
     except Exception as _mrt_e:
         logger.debug(f"[ModelReliability] Outcome record error: {_mrt_e}")
 

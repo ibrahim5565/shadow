@@ -1242,12 +1242,19 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
     
     # Record trade outcome in AdaptiveLearning (Self-thinking bot logic)
     if hasattr(ai_supervisor, 'adaptive_learning'):
-        ai_supervisor.adaptive_learning.record_trade("WIN" if pnl_usd >= 0 else "LOSS")
+        if pnl_usd > 0:
+            ai_supervisor.adaptive_learning.record_trade("WIN", pnl=pnl_usd)
+        elif pnl_usd < 0:
+            ai_supervisor.adaptive_learning.record_trade("LOSS", pnl=pnl_usd)
+        else:
+            logger.info("Trade #%s is breakeven; excluding it from win/loss learning labels.", ticket)
         
     # Update RiskManager daily/consecutive stats
     risk.on_trade_close(pnl_points)
     
-    perf.log_trade_close(ticket, exit_price, pnl_usd, pnl_points, duration_sec, 1 if "partial" in exit_reason.lower() else 0, 1 if pnl_usd >= 0 else -1)
+    win_loss_code = 1 if pnl_usd > 0 else (-1 if pnl_usd < 0 else 0)
+    perf.log_trade_close(ticket, exit_price, pnl_usd, pnl_points, duration_sec,
+                         1 if "partial" in exit_reason.lower() else 0, win_loss_code)
     
     win_rate = perf.get_rolling_win_rate(last_n=20)
     is_ultra_pro = getattr(cfg, 'SCALP_MODE_CONTROL', 'off') == 'ultra_pro'

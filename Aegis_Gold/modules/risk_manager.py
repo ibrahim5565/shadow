@@ -258,10 +258,10 @@ class RiskManager:
 
     def on_trade_close(self, pnl_points: float):
         self.recent_pnls.append(pnl_points)
-        if pnl_points >= 0:
+        if pnl_points > 0:
             self.consecutive_losses = 0
             self.today_wins        += 1
-        else:
+        elif pnl_points < 0:
             self.consecutive_losses += 1
             self.today_losses       += 1
             self.last_loss_time     = time.time()  # Track loss time for cooldown
@@ -273,6 +273,10 @@ class RiskManager:
                     f"Cooling down for {cfg.COOLDOWN_AFTER_CONSEC_LOSSES}s.\n"
                     f"Send /resume to override."
                 )
+        else:
+            # A breakeven is neither a win nor a loss and must not reset or
+            # increment the consecutive-loss counter.
+            logger.info("Breakeven close recorded; win/loss counters unchanged.")
 
     def check_auto_resume(self):
         if self.stop_today or self.manual_pause:
