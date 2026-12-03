@@ -139,16 +139,28 @@ def main():
         return False
     logger.info("Processing %d real completed samples for calibration fitting...", len(confidences))
 
-    # Scale stated confidence to 0..1
-    x_raw = confidences / 100.0
-    y_true = outcomes
+    # Chronological 80/20 split: fit isotonic mapping on earlier real trades
+    # and evaluate exactly once on the untouched latest segment.
+    x_all = confidences / 100.0
+    y_all = outcomes
+    split = int(len(x_all) * 0.80)
+    x_train, y_train = x_all[:split], y_all[:split]
+    x_test, y_test = x_all[split:], y_all[split:]
+    if len(x_test) < 30 or len(np.unique(y_train)) != 2 or len(np.unique(y_test)) != 2:
+        logger.warning(
+            "Calibration skipped: chronological train/test partitions need both classes "
+            "and at least 30 untouched test trades (train=%d test=%d).",
+            len(x_train), len(x_test),
+        )
+        return False
 
-    # Fit Isotonic Regression
     iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
-    iso.fit(x_raw, y_true)
-
-    # Predictions
-    calibrated_probs = iso.predict(x_raw)
+    iso.fit(x_train, y_train)
+    calibrated_probs = iso.predict(x_test)
+    confidences = confidences[split:]
+    outcomes = y_test
+    x_raw = x_test
+    y_true = y_test
 
     # Reliability Diagram Data per Decile Bucket
     bins = [(50, 60), (60, 70), (70, 80), (80, 90), (90, 100)]
@@ -208,7 +220,8 @@ def main():
     artifact = {
         "model_type": "Isotonic Regression",
         "fitted_at": datetime.now(timezone.utc).isoformat(),
-        "total_trades_fitted": len(confidences),
+        "total_trades_fitted": split,
+        "untouched_test_trades": len(y_test),
         "uncalibrated_brier": round(raw_brier, 4),
         "calibrated_brier": round(cal_brier, 4),
         "uncalibrated_ece": round(raw_ece, 4),
