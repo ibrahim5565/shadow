@@ -39,6 +39,7 @@ import json
 from config import settings as cfg
 from config.quant_x_config import QX
 from modules.mt5_gateway import MT5Gateway
+from modules.trade_history import has_complete_trade_history
 from modules.feature_factory import FeatureFactory
 from modules.risk_manager import RiskManager
 from modules.telegram_bot import TelegramBot
@@ -1151,7 +1152,22 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
         return mt5.history_deals_get(position=ticket)
         
     deals = await loop.run_in_executor(executor, _fetch_history)
-    
+
+    # Missing or incomplete broker history is NOT a zero-PnL trade. Defer all
+    # journal, learning, streak, performance and risk updates until both the
+    # entry and exit deals can be verified.
+    if not has_complete_trade_history(
+        deals,
+        entry_code=mt5.DEAL_ENTRY_IN,
+        exit_code=mt5.DEAL_ENTRY_OUT,
+    ):
+        logger.error(
+            "Closed trade #%s history is unavailable/incomplete; "
+            "skipping outcome updates until MT5 history can be reconciled.",
+            ticket,
+        )
+        return False
+
     exit_price = 0.0
     pnl_usd = 0.0
     pnl_points = 0.0
