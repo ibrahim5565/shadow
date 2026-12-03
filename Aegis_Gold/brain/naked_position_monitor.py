@@ -23,7 +23,16 @@ def check_and_protect_open_positions(gateway=None, telegram=None) -> List[Dict[s
     """
     naked_found = []
     try:
-        positions = mt5.positions_get()
+        if gateway is None:
+            logger.critical(
+                "[NAKED POSITION] MT5Gateway is required to scope ownership and enforce execution policy; "
+                "no account-wide scan or order action will be attempted."
+            )
+            return []
+
+        # Gateway filters positions by Aegis MAGIC_NUMBER. Never manage manual
+        # trades or positions belonging to another EA.
+        positions = gateway.get_open_positions()
         if not positions:
             return []
 
@@ -62,45 +71,76 @@ def check_and_protect_open_positions(gateway=None, telegram=None) -> List[Dict[s
                     except Exception:
                         pass
 
-                # Attempt to attach emergency SL
-                sltp_req = {
-                    "action": mt5.TRADE_ACTION_SLTP,
-                    "position": ticket,
-                    "symbol": symbol,
-                    "sl": emergency_sl,
-                    "tp": pos.tp,
-                }
-                res = mt5.order_send(sltp_req)
-
-                if res and res.retcode == mt5.TRADE_RETCODE_DONE:
-                    logger.info(f"[OK] [EMERGENCY SL ATTACHED] Ticket #{ticket} attached hard SL at {emergency_sl}.")
+                # All order modifications/closures must pass through MT5Gateway.
+                # The gateway enforces EXECUTION_ENABLED, DEMO account verification,
+                # broker order_check, and the same execution policy as new entries.
+                if gateway is None:
+                    logger.critical(
+                        "[NAKED POSITION] No MT5Gateway supplied; no automated order action "
+                        "was attempted for ticket #%s. Manual broker-terminal review required.",
+                        ticket,
+                    )
                     if telegram:
-                        try:
-                            telegram.send(f"✅ <b>[EMERGENCY SL ATTACHED]</b> Ticket #{ticket} hard SL attached at {emergency_sl}.")
-                        except Exception:
-                            pass
+                        telegram.send(
+                            f"⛔ Naked position #{ticket} has no SL. Automated protection is "
+                            "unavailable; inspect and manage it manually in MT5."
+                        )
                 else:
-                    err = res.comment if res else mt5.last_error()
-                    logger.error(f"[ERR] [EMERGENCY SL FAILED] Could not attach SL to #{ticket}: {err}. MARKET CLOSING NAKED POSITION FOR SAFETY...")
-                    # Emergency market close
-                    close_tick = mt5.symbol_info_tick(symbol)
-                    close_price = close_tick.bid if direction == "BUY" else close_tick.ask
-                    close_req = {
-                        "action": mt5.TRADE_ACTION_DEAL,
-                        "symbol": symbol,
-                        "volume": volume,
-                        "type": mt5.ORDER_TYPE_SELL if direction == "BUY" else mt5.ORDER_TYPE_BUY,
-                        "position": ticket,
-                        "price": close_price,
-                        "deviation": 20,
-                        "magic": pos.magic,
-                        "comment": "Emergency Naked SL Flatten",
-                    }
-                    res_close = mt5.order_send(close_req)
-                    if res_close and res_close.retcode == mt5.TRADE_RETCODE_DONE:
-                        logger.info(f"[STOP] [EMERGENCY FLATTEN DONE] Ticket #{ticket} closed successfully.")
+                    attached = gateway.modify_sl(ticket, symbol, emergency_sl)
+                    if attached:
+                        logger.info(
+                            "[OK] [EMERGENCY SL REQUEST ACCEPTED] Ticket #%s SL=%s",
+                            ticket, emergency_sl,
+                        )
+                        if telegram:
+                            try:
+                                telegram.send(
+                                    f"✅ <b>[EMERGENCY SL REQUEST ACCEPTED]</b> "
+                                    f"Ticket #{ticket} SL={emergency_sl}. Verify in MT5."
+                                )
+                            except Exception:
+                                pass
                     else:
-                        logger.critical(f"?? [CRITICAL FAIL] Could not market close naked position #{ticket}!")
+                        # Do not bypass the gateway when the SL request fails.
+                        # If execution is disabled or account verification fails,
+                        # leave the position untouched and request manual action.
+                        permitted = gateway._execution_permitted(
+                            "emergency close naked position"
+                        )
+                        if not permitted:
+                            logger.critical(
+                                "[NAKED POSITION] Automated protection/close blocked by "
+                                "execution safety policy for ticket #%s. Manual MT5 action required.",
+                                ticket,
+                            )
+                            if telegram:
+                                try:
+                                    telegram.send(
+                                        f"⛔ Naked position #{ticket} still has no SL. "
+                                        "Automated action is blocked by the execution safety lock. "
+                                        "Manage it manually in MT5."
+                                    )
+                                except Exception:
+                                    pass
+                        else:
+                            logger.error(
+                                "[NAKED POSITION] SL request was not accepted for ticket #%s; "
+                                "attempting gateway-guarded close.",
+                                ticket,
+                            )
+                            close_result = gateway.close_position(pos)
+                            if close_result is not None:
+                                logger.warning(
+                                    "[NAKED POSITION] Broker accepted close request for ticket #%s; "
+                                    "verify the remaining position in MT5.",
+                                    ticket,
+                                )
+                            else:
+                                logger.critical(
+                                    "[NAKED POSITION] Gateway did not accept close request for ticket #%s. "
+                                    "Manual MT5 action required.",
+                                    ticket,
+                                )
 
                 naked_found.append({
                     "ticket": ticket,

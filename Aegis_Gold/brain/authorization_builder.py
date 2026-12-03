@@ -13,7 +13,10 @@ All validation in one place:
 from datetime import datetime, timezone
 from typing import Optional
 import logging
+import math
 import uuid
+
+from config import settings as cfg
 
 from brain.trade_candidate import TradeCandidate, TradeClass
 from brain.canonical_types import TradeAuthorization
@@ -39,6 +42,8 @@ WAIT_LOT_INVALID = "WAIT_LOT_INVALID"
 WAIT_DAILY_LOSS_LIMIT = "WAIT_DAILY_LOSS_LIMIT"
 WAIT_STALE_SETUP = "WAIT_STALE_SETUP"
 WAIT_MACRO_CONTRADICTION = "WAIT_MACRO_CONTRADICTION"
+WAIT_NO_EDGE_EVIDENCE = "WAIT_NO_EDGE_EVIDENCE"
+WAIT_COST_MODEL_UNAVAILABLE = "WAIT_COST_MODEL_UNAVAILABLE"
 
 # SL floors (points)
 SL_FLOOR_GOLD = 150
@@ -60,7 +65,8 @@ def _is_stale(data_timestamp: str, decision_timestamp: str, max_age_sec: int = S
         age = (dt_decision - dt_data).total_seconds()
         return age > max_age_sec
     except Exception:
-        return False
+        # An unparseable source timestamp cannot prove freshness.
+        return True
 
 
 def build_trade_authorization(
@@ -70,6 +76,8 @@ def build_trade_authorization(
     point: float,
     decision_timestamp: str = "",
     anti_duplicate_engine=None,
+    session: str = "LONDON",
+    current_equity: Optional[float] = None,
 ) -> Optional[TradeAuthorization]:
     """
     Build a canonical TradeAuthorization from a TradeCandidate.
@@ -78,6 +86,20 @@ def build_trade_authorization(
     """
     if not decision_timestamp:
         decision_timestamp = datetime.now(timezone.utc).isoformat()
+
+    # Missing/invalid market-cost or account context must never be treated as
+    # a free trade or as permission to bypass the independent risk manager.
+    try:
+        spread_pts = float(spread_pts)
+        point = float(point)
+        current_equity = float(current_equity)
+    except (TypeError, ValueError, OverflowError):
+        candidate.wait_reason = WAIT_RISK_LIMIT
+        return None
+    if (not all(math.isfinite(v) for v in (spread_pts, point, current_equity))
+            or spread_pts <= 0 or point <= 0 or current_equity <= 0):
+        candidate.wait_reason = WAIT_SPREAD_TOO_HIGH if spread_pts <= 0 else WAIT_RISK_LIMIT
+        return None
 
     # ── 1. Direction validation ──────────────────────────────────────────────
     if candidate.direction not in ("BUY", "SELL"):
@@ -97,28 +119,40 @@ def build_trade_authorization(
         candidate.wait_reason = WAIT_STALE_SETUP
         return None
 
-    # ── 3. Risk validation ───────────────────────────────────────────────────
-    # EV > 0
-    if candidate.expected_value <= 0:
-        logger.warning(f"[AUTH] {candidate.symbol} negative EV: {candidate.expected_value:.2f}")
+    # ── 3. Evidence-backed risk validation ──────────────────────────────────
+    # A positive EV is admissible only when linked to a measured OOS evidence
+    # record. Hardcoded defaults and unreferenced estimates must never authorize.
+    if not str(getattr(candidate, "edge_evidence_id", "") or "").strip():
+        candidate.wait_reason = WAIT_NO_EDGE_EVIDENCE
+        return None
+    if not str(getattr(candidate, "cost_model_id", "") or "").strip():
+        candidate.wait_reason = WAIT_COST_MODEL_UNAVAILABLE
+        return None
+    try:
+        expected_value = float(candidate.expected_value)
+        spread_cost = float(candidate.spread_cost)
+        risk_usd = float(getattr(candidate, "risk_usd", 0.0))
+        risk_reward = float(candidate.risk_reward)
+    except (TypeError, ValueError, OverflowError):
         candidate.wait_reason = WAIT_NEGATIVE_EV
+        return None
+    if not all(math.isfinite(v) for v in (expected_value, spread_cost, risk_usd, risk_reward)):
+        candidate.wait_reason = WAIT_NEGATIVE_EV
+        return None
+    if expected_value <= 0 or risk_usd <= 0:
+        logger.warning(f"[AUTH] {candidate.symbol} missing positive net EV / measured risk")
+        candidate.wait_reason = WAIT_NEGATIVE_EV
+        return None
+    if spread_cost <= 0:
+        candidate.wait_reason = WAIT_COST_MODEL_UNAVAILABLE
         return None
 
     # RR >= min threshold (1.25 small, 1.5 macro)
     min_rr = 1.5 if candidate.trade_class == TradeClass.MACRO_CONTINUATION.value else 1.25
-    if candidate.risk_reward < min_rr:
-        logger.warning(f"[AUTH] {candidate.symbol} RR too low: {candidate.risk_reward:.2f} < {min_rr}")
+    if risk_reward < min_rr:
+        logger.warning(f"[AUTH] {candidate.symbol} RR too low: {risk_reward:.2f} < {min_rr}")
         candidate.wait_reason = WAIT_RR_TOO_LOW
         return None
-
-    # Spread check
-    if spread_pts > 0 and point > 0:
-        spread_cost = spread_pts * point * candidate.lot * 100  # rough USD estimate
-        target_usd = candidate.expected_value
-        if spread_cost > MAX_SPREAD_FRACTION * max(target_usd, 1.0):
-            logger.warning(f"[AUTH] {candidate.symbol} spread too high: {spread_cost:.2f} USD")
-            candidate.wait_reason = WAIT_SPREAD_TOO_HIGH
-            return None
 
     # SL floor
     sl_floor = SL_FLOOR_GOLD if ("XAU" in candidate.symbol.upper() or "GOLD" in candidate.symbol.upper()) else SL_FLOOR_EURUSD
@@ -127,10 +161,28 @@ def build_trade_authorization(
         candidate.wait_reason = WAIT_SL_TOO_TIGHT
         return None
 
-    # Lot validation
-    if candidate.lot <= 0 or candidate.lot > 10.0:
-        logger.warning(f"[AUTH] {candidate.symbol} invalid lot: {candidate.lot}")
+    # Enforce the configured per-symbol and global volume ceilings.
+    symbol_cfg = cfg.get_symbol_config(candidate.symbol)
+    try:
+        min_lot = float(symbol_cfg.get("min_lot", 0.01))
+        max_lot = min(float(symbol_cfg.get("max_lot", cfg.MAX_LOT)),
+                      float(cfg.MAX_LOT))
+        lot = float(candidate.lot)
+    except (TypeError, ValueError, OverflowError):
+        min_lot, max_lot, lot = 0.01, 0.0, float("nan")
+    if (not all(math.isfinite(v) for v in (min_lot, max_lot, lot))
+            or min_lot <= 0 or max_lot < min_lot
+            or lot < min_lot or lot > max_lot):
+        logger.warning(f"[AUTH] {candidate.symbol} invalid/config-exceeding lot: {candidate.lot} (allowed {min_lot}..{max_lot})")
         candidate.wait_reason = WAIT_LOT_INVALID
+        return None
+
+    # Spread/commission/slippage cost must come from the identified broker-aware
+    # cost model. Do not approximate it with one contract multiplier for all symbols.
+    target_usd = expected_value
+    if spread_cost > MAX_SPREAD_FRACTION * max(target_usd, 1.0):
+        logger.warning(f"[AUTH] {candidate.symbol} spread too high: {spread_cost:.2f} USD")
+        candidate.wait_reason = WAIT_SPREAD_TOO_HIGH
         return None
 
     # ── 4. Macro contradiction check ─────────────────────────────────────────
@@ -152,21 +204,41 @@ def build_trade_authorization(
             logger.debug(f"[AUTH] anti-duplicate check error: {exc}")
 
     # ── 6. Risk manager check ────────────────────────────────────────────────
-    if risk_mgr is not None:
-        try:
-            if hasattr(risk_mgr, "can_trade") and callable(getattr(risk_mgr, "can_trade")):
-                if risk_mgr.can_trade() is False:
-                    logger.warning(f"[AUTH] {candidate.symbol} risk manager blocks trade")
-                    candidate.wait_reason = WAIT_RISK_LIMIT
-                    return None
-            # Daily loss circuit breaker
-            if hasattr(risk_mgr, "daily_loss_limit_hit") and callable(getattr(risk_mgr, "daily_loss_limit_hit")):
-                if risk_mgr.daily_loss_limit_hit() is True:
-                    logger.warning(f"[AUTH] {candidate.symbol} daily loss limit active")
-                    candidate.wait_reason = WAIT_DAILY_LOSS_LIMIT
-                    return None
-        except Exception as exc:
-            logger.debug(f"[AUTH] risk manager check error: {exc}")
+    # The real RiskManager requires account equity and direction context.
+    # Calling can_trade() with default equity=0 blocks valid entries; swallowing
+    # errors here would instead create a fail-open authorization.
+    if risk_mgr is None:
+        candidate.wait_reason = WAIT_RISK_LIMIT
+        return None
+    can_trade = getattr(risk_mgr, "can_trade", None)
+    daily_loss_check = getattr(risk_mgr, "is_daily_loss_limit_reached", None)
+    if not callable(can_trade) or not callable(daily_loss_check):
+        candidate.wait_reason = WAIT_RISK_LIMIT
+        return None
+    try:
+        risk_ok = can_trade(session=session, symbol=candidate.symbol,
+                            direction=candidate.direction,
+                            current_equity=current_equity)
+    except Exception as exc:
+        logger.error("[AUTH] risk manager check failed; blocking %s: %s",
+                     candidate.symbol, exc)
+        candidate.wait_reason = WAIT_RISK_LIMIT
+        return None
+    if risk_ok is not True:
+        logger.warning(f"[AUTH] {candidate.symbol} risk manager blocks trade")
+        candidate.wait_reason = WAIT_RISK_LIMIT
+        return None
+    try:
+        daily_loss_hit = daily_loss_check(current_equity)
+    except Exception as exc:
+        logger.error("[AUTH] daily-loss check failed; blocking %s: %s",
+                     candidate.symbol, exc)
+        candidate.wait_reason = WAIT_DAILY_LOSS_LIMIT
+        return None
+    if daily_loss_hit is not False:
+        logger.warning(f"[AUTH] {candidate.symbol} daily loss limit active or unavailable")
+        candidate.wait_reason = WAIT_DAILY_LOSS_LIMIT
+        return None
 
     # ── Build authorization ──────────────────────────────────────────────────
     auth_id = f"AUTH_{uuid.uuid4().hex[:8]}"
@@ -183,7 +255,7 @@ def build_trade_authorization(
         stop_loss=candidate.stop_loss,
         take_profit=candidate.take_profit,
         target_usd=candidate.expected_value,
-        risk_usd=abs(candidate.entry_price - candidate.stop_loss) * candidate.lot * 100,
+        risk_usd=risk_usd,
         sl_points=candidate.sl_points,
         tp_points=candidate.tp_points,
         news_regime="NORMAL",
@@ -202,6 +274,8 @@ def build_trade_authorization(
             "expected_value": candidate.expected_value,
             "spread_cost": candidate.spread_cost,
             "trade_class": candidate.trade_class,
+            "edge_evidence_id": candidate.edge_evidence_id,
+            "cost_model_id": candidate.cost_model_id,
         },
         timestamp=decision_timestamp,
         reason=f"Authorized via {candidate.source_path} ({candidate.signal_type})",

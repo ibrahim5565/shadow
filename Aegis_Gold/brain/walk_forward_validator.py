@@ -1,7 +1,7 @@
 import math
 import numpy as np
 import random
-from typing import List, Tuple, Dict
+from typing import Any, List, Tuple, Dict
 
 class PurgedWalkForwardCV:
     """
@@ -15,11 +15,24 @@ class PurgedWalkForwardCV:
 
     def split(self, X: np.ndarray, y: np.ndarray, times: List[float]) -> List[Tuple[np.ndarray, np.ndarray]]:
         n_samples = len(X)
+        if len(y) != n_samples or len(times) != n_samples:
+            raise ValueError("X, y, and times must have identical lengths")
+        if self.n_splits < 1 or not 0.0 <= self.embargo_pct < 1.0:
+            raise ValueError("n_splits must be positive and embargo_pct in [0, 1)")
+        try:
+            time_values = np.asarray(times, dtype=float)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("times must be finite, numeric, and chronological") from exc
+        if (not np.all(np.isfinite(time_values))
+                or (n_samples > 1 and np.any(np.diff(time_values) <= 0))):
+            raise ValueError("times must be strictly increasing with no duplicates")
         indices = np.arange(n_samples)
         splits = []
-        
-        # Simple walk forward boundaries
+
+        # Expanding-window boundaries over explicitly validated chronological data.
         step = n_samples // (self.n_splits + 1)
+        if step < 1:
+            raise ValueError("Not enough samples for the requested number of splits")
         embargo = int(n_samples * self.embargo_pct)
 
         for i in range(1, self.n_splits + 1):

@@ -1,5 +1,4 @@
 @echo off
-echo Shutting down Aegis-Gold and Watchdog...
-taskkill /F /IM python.exe /T
-echo Core Processes Terminated.
+echo BLOCKED: global Python termination is disabled.
+echo Use Aegis_Gold\STOP_AEGIS.bat for the project-scoped emergency stop.
 pause

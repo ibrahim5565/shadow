@@ -10,6 +10,7 @@ import csv
 import time
 import asyncio
 import logging
+import math
 import threading
 import webbrowser
 import gc
@@ -30,7 +31,6 @@ if sys.stdout and hasattr(sys.stdout, 'reconfigure'):
 # ── Path fix ───────────────────────────────────────────────────
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from brain.ABSOLUTE_NEVER_PAUSE_ENFORCER import activate_absolute_never_pause
 
 # ── Project root (BASE_DIR) ────────────────────────────────────
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -39,15 +39,35 @@ import json
 from config import settings as cfg
 from config.quant_x_config import QX
 from modules.mt5_gateway import MT5Gateway
+from modules.trade_history import has_complete_trade_history
 from modules.feature_factory import FeatureFactory
 from modules.risk_manager import RiskManager
 from modules.telegram_bot import TelegramBot
-from brain.brain import decide as brain_decide, verify_direction_integrity
+from brain.brain import decide as brain_decide, verify_direction_integrity, mark_candle_traded
 from brain.ai_supervisor import AISupervisor
 from brain.position_supervisor import PositionSupervisor
 from brain.gpt_brain import GPTBrain
 from brain.indicators import ATR
 import modules.performance as perf
+
+def _reported_fill_volume(result, requested_lot: float) -> float:
+    """Use broker-reported executed volume; never label a partial fill as full size."""
+    try:
+        actual = float(getattr(result, "volume", 0.0) or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        actual = 0.0
+    if math.isfinite(actual) and actual > 0:
+        return actual
+
+    partial_code = 10010  # MT5 TRADE_RETCODE_DONE_PARTIAL
+    if getattr(result, "retcode", None) == partial_code:
+        logger.critical(
+            "[PARTIAL FILL] Broker returned partial execution without a valid filled volume; "
+            "recording volume as 0.0 until reconciled from MT5 positions."
+        )
+        return 0.0
+    return float(requested_lot)
+
 
 # Scan interval (seconds) – default 120s
 SCAN_INTERVAL = getattr(cfg, 'SCAN_INTERVAL', 120)
@@ -121,8 +141,10 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
     import numpy as np
     
     # 1. Reconstruct model probabilities/directions
-    lstm_dir, lstm_prob = 0, 0.5
-    trans_dir, trans_prob = 0, 0.5
+    # Missing/unvalidated model outputs remain unavailable, never copied from the
+    # pattern decision and mislabeled as independent model predictions.
+    lstm_dir, lstm_prob = None, None
+    trans_dir, trans_prob = None, None
     
     try:
         from brain.brain import _decide_impl
@@ -153,40 +175,14 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
                 lstm_prob = float(lstm_probs[lstm_idx])
     except Exception as e:
         logger.debug(f"Failed to extract LSTM/Transformer from PyTorch brain: {e}")
-        # Default to decision values
-        dir_val = 1 if decision.direction == "BUY" else (-1 if decision.direction == "SELL" else 0)
-        lstm_dir, lstm_prob = dir_val, float(decision.confidence) / 100.0
-        trans_dir, trans_prob = dir_val, float(decision.confidence) / 100.0
+        # Keep model outputs unavailable when the independent model pass fails.
 
-    # RL agent pass
-    rl_action, rl_conf = "wait", 0
-    try:
-        from brain.brain import get_rl_agent
-        rl_agent = get_rl_agent()
-        if rl_agent:
-            # Construct features vector
-            cl = [c["close"] for c in candles_m5] if isinstance(candles_m5[-1], dict) else [c[4] for c in candles_m5]
-            highs = [c["high"] for c in candles_m5] if isinstance(candles_m5[-1], dict) else [c[2] for c in candles_m5]
-            lows = [c["low"] for c in candles_m5] if isinstance(candles_m5[-1], dict) else [c[3] for c in candles_m5]
-            from brain.indicators import ATR
-            atrs = ATR(highs, lows, cl, 14)
-            atr_val = atrs[-1] if atrs else 0.0
-            rl_features = [
-                float(decision.regime_score or 0.0),
-                float(decision.structure_score or 0.0),
-                float(decision.entry_score or 0.0),
-                float(decision.rsi_val or 50.0),
-                float(decision.adx_val or 20.0),
-                float(atr_val),
-                float(spread or 0.0),
-                0.0, 0.0 # wins, losses placeholder
-            ]
-            rl_action, rl_conf = rl_agent.predict_action(rl_features)
-    except Exception as e:
-        logger.debug(f"Failed to get RL agent prediction for analyst prompt: {e}")
+    # RL output is omitted until its feature schema includes measured trade
+    # outcomes; placeholder wins/losses must not be sent as model evidence.
+    rl_action, rl_conf = "unavailable", None
 
     # Statistical engine pass
-    stat_dir, stat_vol = 0, 0.0
+    stat_dir, stat_vol = None, None
     try:
         from brain.statistical_engine import get_statistical_engine
         closes = [c["close"] for c in candles_m5] if isinstance(candles_m5[-1], dict) else [c[4] for c in candles_m5]
@@ -198,21 +194,29 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
 
     # Compile prompt data dicts
     quant_signals = {
-        "lstm": {"direction": lstm_dir, "probability": round(lstm_prob, 2)},
-        "transformer": {"direction": trans_dir, "probability": round(trans_prob, 2)},
-        "rl_agent": {"action": rl_action, "expected_value": round(float(rl_conf) / 100.0, 2)},
-        "statistical_model": {"direction": stat_dir, "volatility_forecast": round(stat_vol, 2)}
+        "lstm": {"direction": lstm_dir, "probability": lstm_prob},
+        "transformer": {"direction": trans_dir, "probability": trans_prob},
+        "rl_agent": {"action": rl_action, "confidence": rl_conf},
+        "statistical_model": {"direction": stat_dir, "volatility_forecast": stat_vol}
     }
     
     performance_context = {
-        "reason_code_historical_win_rate": 58.5, # default
-        "profit_factor": 1.85,
-        "current_drawdown_pct": 0.0,
-        "recent_sharpe": 1.6,
-        "ev_per_trade": 2.2
+        "trade_count": 0,
+        # Overall account history is diagnostic only; it is NOT a per-setup
+        # or out-of-sample edge estimate and must not authorize a pattern.
+        "overall_historical_win_rate": None,
+        "overall_profit_factor": None,
+        "overall_ev_per_trade": None,
+        "reason_code_trade_count": 0,
+        "reason_code_historical_win_rate": None,
+        "reason_code_profit_factor": None,
+        "reason_code_ev_per_trade": None,
+        "current_drawdown_pct": None,
+        "recent_sharpe": None,
     }
-    
-    # Try loading from performance DB to populate actuals
+
+    # Populate only values present in the local trade database. No fallback
+    # win rate, profit factor, Sharpe, drawdown, or EV is invented.
     try:
         import sqlite3
         PERF_DB = os.path.join(BASE_DIR, "data", "performance.db")
@@ -220,32 +224,36 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
             conn = sqlite3.connect(PERF_DB)
             cursor = conn.cursor()
             cursor.execute("SELECT profit_usd FROM trades WHERE win_loss IS NOT NULL;")
-            all_profits = [r[0] for r in cursor.fetchall()]
-            if all_profits:
-                wins = [p for p in all_profits if p > 0]
-                losses = [abs(p) for p in all_profits if p < 0]
-                total = len(all_profits)
-                win_rate = (len(wins) / total) * 100.0
-                pf = sum(wins) / sum(losses) if sum(losses) > 0 else 1.0
-                ev = sum(all_profits) / total
-                performance_context["reason_code_historical_win_rate"] = round(win_rate, 1)
-                performance_context["profit_factor"] = round(pf, 2)
-                performance_context["ev_per_trade"] = round(ev, 2)
+            raw_profits = [r[0] for r in cursor.fetchall()]
             conn.close()
-    except Exception:
-        pass
+            all_profits = []
+            for value in raw_profits:
+                try:
+                    value = float(value)
+                    if np.isfinite(value):
+                        all_profits.append(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            if all_profits:
+                wins = [value for value in all_profits if value > 0]
+                losses = [abs(value) for value in all_profits if value < 0]
+                total = len(all_profits)
+                performance_context["trade_count"] = total
+                performance_context["overall_historical_win_rate"] = round(
+                    (len(wins) / total) * 100.0, 1
+                )
+                performance_context["overall_profit_factor"] = (
+                    round(sum(wins) / sum(losses), 2) if sum(losses) > 0 else None
+                )
+                performance_context["overall_ev_per_trade"] = round(sum(all_profits) / total, 2)
+    except Exception as perf_err:
+        logger.debug("Historical performance context unavailable: %s", perf_err)
 
-    try:
-        from modules.performance import get_rolling_win_rate
-        wr = get_rolling_win_rate(last_n=20)
-        performance_context["reason_code_historical_win_rate"] = wr
-    except Exception:
-        pass
-
-    # Drawdown check
+    # Drawdown is populated only when the risk manager can calculate it.
     try:
         dd_val = risk.calculate_current_drawdown(equity)
-        performance_context["current_drawdown_pct"] = round(dd_val, 2)
+        if dd_val is not None and np.isfinite(float(dd_val)):
+            performance_context["current_drawdown_pct"] = round(float(dd_val), 2)
     except Exception:
         pass
 
@@ -263,24 +271,24 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
     market_microstructure = {
         "symbol": sym,
         "volatility_regime": vol_regime,
-        "order_flow_imbalance": 0.12 if decision.direction == "BUY" else -0.12,
-        "liquidity_score": round(1.0 - (float(spread) / 100.0), 2),
+        "order_flow_imbalance": None,
+        "liquidity_score": None,
         "current_spread": float(spread),
-        "estimated_slippage": 0.5
+        "estimated_slippage": None
     }
 
     structure_context = {
-        "htf_bias": "bullish" if decision.direction == "BUY" else "bearish",
-        "mtf_zone": "demand" if decision.direction == "BUY" else "supply",
+        "htf_bias": None,
+        "mtf_zone": None,
         "ltf_trigger": decision.pattern,
-        "smc_context": decision.mode
+        "smc_context": None
     }
 
     risk_state = {
         "max_position_size": decision.lot,
         "cooldown_flag": risk.get_cooldown_left() > 0,
         "daily_trade_count": risk.daily_trades,
-        "daily_trade_limit": 50
+        "daily_trade_limit": int(getattr(cfg, "MAX_TRADES_PER_DAY", getattr(cfg, "MAX_DAILY_TRADES", 0)))
     }
 
     # Query LLM analyst
@@ -908,17 +916,19 @@ def run_self_diagnosis(gateway, risk_mgr, ai_supervisor, telegram) -> str:
     # 1. MT5 Terminal Status
     is_connected = gateway.is_connected()
     if not is_connected:
-        report.append("⚠️ MT5 Disconnected. Attempting auto-reconnect...")
+        report.append("⚠️ MT5 disconnected. One guarded reconnect attempt will be made.")
         gateway.reconnect()
         time.sleep(3)
         is_connected = gateway.is_connected()
         if not is_connected:
-            report.append("❌ Reconnection failed. Strategy/Terminal is frozen! Restarting process via Watchdog...")
+            report.append(
+                "❌ Reconnection failed. No automatic process restart is configured. "
+                "Inspect the MT5 terminal and connection manually."
+            )
             final_text = "\n".join(report)
             telegram.send(final_text)
-            logger.critical("Self-diagnosis: MT5 disconnected and reconnect failed. Exiting process.")
-            time.sleep(1)
-            sys.exit(-999)
+            logger.critical("Self-diagnosis: MT5 reconnect failed; manual intervention required.")
+            return final_text
         else:
             report.append("✅ Reconnection successful!")
     else:
@@ -928,8 +938,11 @@ def run_self_diagnosis(gateway, risk_mgr, ai_supervisor, telegram) -> str:
     import MetaTrader5 as mt5
     terminal_info = mt5.terminal_info()
     if terminal_info:
-        report.append(f"AlgoTrading Active: {'✅ YES' if terminal_info.trade_allowed else '❌ NO (Turn AlgoTrading ON!)'}")
-        report.append(f"MT5 Term Type: {'LIVE' if getattr(terminal_info, 'trade_live', False) else 'DEMO/TEST'}")
+        report.append(
+            f"MT5 terminal AlgoTrading flag: {'ON' if terminal_info.trade_allowed else 'OFF'}"
+        )
+        report.append("Aegis order execution: HARD-DISABLED by project safety lock")
+        report.append(f"MT5 terminal trade_live flag: {getattr(terminal_info, 'trade_live', 'unknown')}")
     else:
         report.append("AlgoTrading Active: ❌ Failed to fetch terminal info")
         
@@ -937,12 +950,14 @@ def run_self_diagnosis(gateway, risk_mgr, ai_supervisor, telegram) -> str:
     if acct:
         report.append(f"Account Balance: ${acct.get('balance', 0):.2f}")
     else:
-        report.append("Account Info: ❌ Failed to fetch account info! Strategy is frozen! Restarting process...")
+        report.append(
+            "Account Info: ❌ Unavailable. Risk checks fail closed; "
+            "manual MT5 account/connection review is required."
+        )
         final_text = "\n".join(report)
         telegram.send(final_text)
-        logger.critical("Self-diagnosis: Account info is missing. Exiting process.")
-        time.sleep(1)
-        sys.exit(-999)
+        logger.critical("Self-diagnosis: account info unavailable; manual intervention required.")
+        return final_text
         
     # 3. Symbol active status
     sym = cfg.SYMBOL
@@ -967,7 +982,14 @@ def run_self_diagnosis(gateway, risk_mgr, ai_supervisor, telegram) -> str:
         point = sym_info.point if sym_info else 0.00001
         factory = FeatureFactory(point)
         features = factory.extract(ticks, ticks[-1])
-        report.append(f"Session: {features.session} (Allowed: {'✅ YES' if risk_mgr.can_trade(features.session) else '❌ NO'})")
+        diagnostic_equity = float(acct.get("equity", 0.0) or 0.0)
+        session_allowed = risk_mgr.can_trade(
+            features.session,
+            current_equity=diagnostic_equity,
+        )
+        report.append(
+            f"Session: {features.session} (Risk gate: {'✅ PASS' if session_allowed else '❌ BLOCKED'})"
+        )
     else:
         report.append("Session Check: ❌ Could not extract market features")
         
@@ -1130,7 +1152,22 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
         return mt5.history_deals_get(position=ticket)
         
     deals = await loop.run_in_executor(executor, _fetch_history)
-    
+
+    # Missing or incomplete broker history is NOT a zero-PnL trade. Defer all
+    # journal, learning, streak, performance and risk updates until both the
+    # entry and exit deals can be verified.
+    if not has_complete_trade_history(
+        deals,
+        entry_code=mt5.DEAL_ENTRY_IN,
+        exit_code=mt5.DEAL_ENTRY_OUT,
+    ):
+        logger.error(
+            "Closed trade #%s history is unavailable/incomplete; "
+            "skipping outcome updates until MT5 history can be reconciled.",
+            ticket,
+        )
+        return False
+
     exit_price = 0.0
     pnl_usd = 0.0
     pnl_points = 0.0
@@ -1205,12 +1242,20 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
     
     # Record trade outcome in AdaptiveLearning (Self-thinking bot logic)
     if hasattr(ai_supervisor, 'adaptive_learning'):
-        ai_supervisor.adaptive_learning.record_trade("WIN" if pnl_usd >= 0 else "LOSS")
+        if pnl_usd > 0:
+            ai_supervisor.adaptive_learning.record_trade("WIN", pnl=pnl_usd)
+        elif pnl_usd < 0:
+            ai_supervisor.adaptive_learning.record_trade("LOSS", pnl=pnl_usd)
+        else:
+            logger.info("Trade #%s is breakeven; excluding it from win/loss learning labels.", ticket)
         
-    # Update RiskManager daily/consecutive stats
-    risk.on_trade_close(pnl_points)
+    # Risk streaks and CVaR must use realized net USD P&L, including
+    # commission and swap; raw price points are not comparable to USD limits.
+    risk.on_trade_close(pnl_usd)
     
-    perf.log_trade_close(ticket, exit_price, pnl_usd, pnl_points, duration_sec, 1 if "partial" in exit_reason.lower() else 0, 1 if pnl_usd >= 0 else -1)
+    win_loss_code = 1 if pnl_usd > 0 else (-1 if pnl_usd < 0 else 0)
+    perf.log_trade_close(ticket, exit_price, pnl_usd, pnl_points, duration_sec,
+                         1 if "partial" in exit_reason.lower() else 0, win_loss_code)
     
     win_rate = perf.get_rolling_win_rate(last_n=20)
     is_ultra_pro = getattr(cfg, 'SCALP_MODE_CONTROL', 'off') == 'ultra_pro'
@@ -1220,12 +1265,12 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
         risk.manual_pause = True
         
     streak_state = load_streak_state()
-    if pnl_usd > 0.05:
+    if pnl_usd > 0:
         outcome = "WIN"
         cooldown_duration = getattr(cfg, 'COOLDOWN_WIN_SEC', 60)
         streak_state["consecutive_wins"] += 1
         streak_state["consecutive_losses"] = 0
-    elif pnl_usd < -0.05:
+    elif pnl_usd < 0:
         outcome = "LOSS"
         cooldown_duration = getattr(cfg, 'COOLDOWN_LOSS_SEC', 120)
         streak_state["consecutive_losses"] += 1
@@ -1233,8 +1278,7 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
     else:
         outcome = "BREAKEVEN"
         cooldown_duration = getattr(cfg, 'COOLDOWN_BE_SEC', 60)
-        streak_state["consecutive_losses"] = 0
-        streak_state["consecutive_wins"] = 0
+        # A neutral close must not erase either the prior win or loss streak.
 
     streak_state["last_trade_result"] = outcome
     streak_state["cooldown_until"] = time.time() + cooldown_duration
@@ -1404,7 +1448,7 @@ async def main_loop():
     telegram.on_pause   = lambda: setattr(risk, 'manual_pause', True)
     telegram.on_resume  = risk.manual_resume
     telegram.on_close_all = gateway.close_all_positions
-    telegram.on_stop_today = lambda: setattr(risk, 'stop_today', True)
+    telegram.on_stop_today = risk.manual_stop_today
     telegram.get_status = lambda: get_custom_status_report(gateway, risk)
     telegram.get_equity = lambda: f"Equity: ${shared_state['equity']:.2f}"
     telegram.get_session_info = lambda: f"Session: {shared_state['session']} | AI: {'ON' if ai_supervisor.enabled else 'OFF'}"
@@ -1428,9 +1472,10 @@ async def main_loop():
     
     # Get initial equity
     acct = await loop.run_in_executor(executor, gateway.get_account_info)
-    if acct:
+    if acct and float(acct.get("equity", 0.0) or 0.0) > 0:
         risk.init_daily(acct["equity"])
-    risk.manual_resume()  # Ensure system starts ACTIVE with all legacy pause/stop_today flags cleared
+    else:
+        logger.critical("[RISK GATE] Initial account equity unavailable; new entries remain blocked until a valid baseline is established")
 
     # Track symbol of open trades to handle history details on close
     open_trade_symbols = {}
@@ -1600,7 +1645,8 @@ async def main_loop():
                         session_fast = shared_state.get("session", "LONDON")
 
                         dec = brain_decide(ticks_list, candles_list, acct_fast, risk,
-                                          session_fast, spread_fast, sym_point, symbol=sym)
+                                          session_fast, spread_fast, sym_point, symbol=sym,
+                                          candles_are_closed=True)
                         with state_lock:
                             symbol_analysis_state[sym] = {
                                 "symbol":          sym,
@@ -1677,6 +1723,11 @@ async def main_loop():
                 continue
 
             equity = acct["equity"]
+            if not risk.today_date or risk.start_equity <= 0:
+                if float(equity or 0.0) > 0:
+                    risk.init_daily(equity)
+            else:
+                risk.check_daily_reset()
             positions = await loop.run_in_executor(executor, gateway.get_open_positions)
             has_positions = len(positions) > 0
 
@@ -1850,15 +1901,32 @@ async def main_loop():
                 if cmd == "/pause":   
                     risk.manual_pause = True
                     telegram.send("⏸ Trading paused.")
-                elif cmd == "/resume": 
-                    risk.manual_resume()
-                    telegram.send("▶️ Trading resumed.")
-                elif cmd == "/closeall": 
-                    gateway.close_all_positions()
-                    telegram.send("🗑️ Close-all command sent.")
-                elif cmd == "/stop":  
-                    risk.stop_today = True
-                    telegram.send("⏹️ Trading stopped for today.")
+                elif cmd == "/resume":
+                    resumed = risk.manual_resume()
+                    if resumed:
+                        telegram.send("▶️ Manual pause cleared. Risk gates remain active.")
+                    else:
+                        telegram.send("⛔ Resume blocked: daily-loss risk lock is active.")
+                elif cmd == "/closeall":
+                    close_result = gateway.close_all_positions()
+                    if close_result is None or close_result["requested"] == 0:
+                        telegram.send("No owned positions were returned. Verify the current positions in MT5.")
+                    else:
+                        telegram.send(
+                            f"Close requests accepted: {close_result['accepted']}/{close_result['requested']}. "
+                            "This is not confirmation that positions are closed; verify in MT5."
+                        )
+                elif cmd == "/stop":
+                    stopped = risk.manual_stop_today()
+                    if stopped:
+                        telegram.send(
+                            "⏹️ Trading stopped. A persistent risk lock was written; /resume cannot override it."
+                        )
+                    else:
+                        telegram.send(
+                            "⛔ Trading stopped in memory, but the lockfile could not be persisted. "
+                            "Do not restart Aegis until this is resolved."
+                        )
                 elif cmd == "/reconnect": 
                     gateway.reconnect()
                     telegram.send("✅ Reconnect command received.")
@@ -1982,27 +2050,24 @@ async def main_loop():
                         skip_trade = True
 
                     # Run Brain Decision (always run to update display metrics)
-                    decision = brain_decide(ticks, candles_m5, acct, risk, session, spread, sym_point, symbol=sym, candles_m1=candles_m1)
+                    decision = brain_decide(ticks, candles_m5, acct, risk, session, spread, sym_point,
+                                             symbol=sym, candles_m1=candles_m1,
+                                             candles_are_closed=True)
 
                     # ── LIVE TRACE: CANDLE_TRACE (completed closed candle only) ──
-                    # MT5 returns [-1] = currently forming bar, [-2] = last CLOSED bar.
-                    # Pattern detection uses the CLOSED bar only; log both for audit.
+                    # get_candles_m5() uses MT5 start_pos=1: every returned
+                    # bar is already closed. The newest completed bar is [-1].
                     _closed_ct = None
                     _forming_ct = None
                     try:
-                        # BUGFIX (AC-3): the MT5 feed is a numpy structured
-                        # array, not list/tuple — extract timestamps
-                        # positionally (time, open, high, low, close, ...).
                         from brain.brain import _extract_candle_time
                         if candles_m5 is not None and len(candles_m5) >= 1:
-                            _forming_ct = _extract_candle_time(candles_m5[-1])
-                        if candles_m5 is not None and len(candles_m5) >= 2:
-                            _closed_ct = _extract_candle_time(candles_m5[-2])
+                            _closed_ct = _extract_candle_time(candles_m5[-1])
                     except Exception:
                         pass
                     logger.info(
                         f"[CANDLE_TRACE] symbol={sym} closed_candle_time={_closed_ct} "
-                        f"forming_candle_time={_forming_ct} pattern={decision.pattern} "
+                        f"forming_candle_time=NONE pattern={decision.pattern} "
                         f"pattern_direction={getattr(decision, 'pattern_direction', 'NA')} "
                         f"decision_direction={decision.direction} action={decision.action}"
                     )
@@ -2086,6 +2151,11 @@ async def main_loop():
                         decision.action = "WAIT"
                         decision.reason = "UNAUTHORIZED_EXECUTION_ATTEMPT"
 
+                    # Main-loop vetoes can convert a previously valid candidate
+                    # to WAIT after the brain's own final invariant check.
+                    if decision.action != "TRADE":
+                        decision.confidence = 0
+
                     with state_lock:
                         shared_state["analysis"] = {
                             "reason":          decision.reason,
@@ -2143,7 +2213,8 @@ async def main_loop():
                             "score": score,
                             "spread": spread,
                             "session": session,
-                            "ai_approved": ai_approved
+                            "ai_approved": ai_approved,
+                            "candle_timestamp": _closed_ct
                         })
 
                 # Process ranked candidates
@@ -2164,17 +2235,13 @@ async def main_loop():
                     session = primary_cand["session"]
                     ai_approved = primary_cand["ai_approved"]
                     
-                    # Final entry gate checks
-                    # v6.1 FIX: 'demo_unrestricted_active' was referenced but never
-                    # defined -> NameError crashed the main loop every cycle right
-                    # before execution ("Main loop error: name 'demo_unrestricted_active'
-                    # is not defined"), so queued TRADE signals were NEVER executed.
-                    # Define it from the flag: unrestricted entry gates in DEMO mode
-                    # only; LIVE mode always keeps cooldown + risk gates.
-                    demo_unrestricted_active = bool(getattr(cfg, "DEMO_MODE", True)) and bool(QX.flag("demo_unrestricted_mode"))
-                    can_execute_entry = (len(positions) < max_open_trades_limit)
-                    if not demo_unrestricted_active:
-                        can_execute_entry = can_execute_entry and check_cooldown() and risk.can_trade(session, symbol=sym, current_equity=equity)
+                    # Final entry gate: no DEMO-mode bypasses. Every candidate
+                    # must pass position limits, cooldown, and the normal risk manager.
+                    can_execute_entry = (
+                        len(positions) < max_open_trades_limit
+                        and check_cooldown()
+                        and risk.can_trade(session, symbol=sym, direction=decision.direction, current_equity=equity)
+                    )
 
                     if can_execute_entry:
                         # Run LLM Trading Analyst Vetting
@@ -2186,7 +2253,7 @@ async def main_loop():
                             # Get candles_m1 for the candidate (if available) or copy from MT5
                             try:
                                 import MetaTrader5 as mt5
-                                c_m1 = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 0, 30)
+                                c_m1 = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 1, 30)
                                 if c_m1 is None:
                                     c_m1 = candles_m1
                             except Exception:
@@ -2325,6 +2392,7 @@ async def main_loop():
                             decision.lot,
                             decision.tp_points,
                             decision.sl_points,
+                            session,
                         )
 
                         last_latency = latency
@@ -2341,6 +2409,8 @@ async def main_loop():
                         )
 
                         if result:
+                            mark_candle_traded(sym, primary_cand.get("candle_timestamp"))
+                            filled_lot = _reported_fill_volume(result, decision.lot)
                             last_trade_time = time.time()
                             last_trade_time_per_sym[sym] = time.time()
                             risk.on_trade_open(session, result.order, direction=decision.direction, symbol=sym)
@@ -2391,7 +2461,7 @@ async def main_loop():
                             perf.log_trade_open(
                                 ticket=result.order, symbol=sym, direction=decision.direction,
                                 entry_price=result.price, sl=decision.sl_points, tp=decision.tp_points,
-                                lot=decision.lot, regime=decision.regime, pattern=decision.pattern,
+                                lot=filled_lot, regime=decision.regime, pattern=decision.pattern,
                                 adx=decision.adx_val, rsi=decision.rsi_val, confidence=decision.confidence,
                                 session=session, atr=decision.atr_estimate,
                                 pattern_tier=getattr(decision, 'pattern_tier', 'scalp'),
@@ -2415,7 +2485,7 @@ async def main_loop():
                                 "direction":          decision.direction,
                                 "entry_price":        result.price,
                                 "slippage_pts":       f"{slippage:.1f}",
-                                "lot":                decision.lot,
+                                "lot":                filled_lot,
                                 "spread_at_entry":    f"{spread:.0f}",
                                 "signal_score":       decision.confidence,
                                 "ai_approved":        "YES" if ai_approved else "NO",
@@ -2460,7 +2530,7 @@ async def main_loop():
                                 # Get candles_m1 for the candidate (if available) or copy from MT5
                                 try:
                                     import MetaTrader5 as mt5
-                                    c_m1 = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 0, 30)
+                                    c_m1 = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 1, 30)
                                     if c_m1 is None:
                                         c_m1 = candles_m1
                                 except Exception:
@@ -2570,6 +2640,7 @@ async def main_loop():
                                 decision.lot,
                                 decision.tp_points,
                                 decision.sl_points,
+                                session,
                             )
                             last_latency = latency
 
@@ -2585,6 +2656,8 @@ async def main_loop():
                             )
 
                             if result:
+                                mark_candle_traded(sym, queued_cand.get("candle_timestamp"))
+                                filled_lot = _reported_fill_volume(result, decision.lot)
                                 last_trade_time = time.time()
                                 last_trade_time_per_sym[sym] = time.time()
                                 risk.on_trade_open(session, result.order, direction=decision.direction, symbol=sym)
@@ -2635,7 +2708,7 @@ async def main_loop():
                                 perf.log_trade_open(
                                     ticket=result.order, symbol=sym, direction=decision.direction,
                                     entry_price=result.price, sl=decision.sl_points, tp=decision.tp_points,
-                                    lot=decision.lot, regime=decision.regime, pattern=decision.pattern,
+                                    lot=filled_lot, regime=decision.regime, pattern=decision.pattern,
                                     adx=decision.adx_val, rsi=decision.rsi_val, confidence=decision.confidence,
                                     session=session, atr=decision.atr_estimate,
                                     pattern_tier=getattr(decision, 'pattern_tier', 'scalp'),
@@ -2659,7 +2732,7 @@ async def main_loop():
                                     "direction":          decision.direction,
                                     "entry_price":        result.price,
                                     "slippage_pts":       f"{slippage:.1f}",
-                                    "lot":                decision.lot,
+                                    "lot":                filled_lot,
                                     "spread_at_entry":    f"{spread:.0f}",
                                     "signal_score":       decision.confidence,
                                     "ai_approved":        "YES" if ai_approved else "NO",
@@ -2785,7 +2858,7 @@ def main():
 
     logging.getLogger('werkzeug').setLevel(logging.ERROR)
     flask_thread = threading.Thread(
-        target=lambda: api.run(host='0.0.0.0', port=5001, debug=False, use_reloader=False),
+        target=lambda: api.run(host='127.0.0.1', port=5001, debug=False, use_reloader=False),
         daemon=True,
     )
     flask_thread.start()
@@ -2810,6 +2883,4 @@ def main():
 
 
 if __name__ == "__main__":
-    # ACTIVATE ABSOLUTE NEVER PAUSE
-    activate_absolute_never_pause()
     main()

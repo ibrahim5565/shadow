@@ -264,8 +264,12 @@ class QuantAIPipeline:
             anomaly = self.anomaly.detect(df, spread_pts=spread_pts,
                                           vol_percentile=vol_pct)
         except Exception as exc:
-            logger.warning("anomaly engine failed: %s", exc)
-            anomaly = {"block": False, "checks": {"engine": {"ok": True}}}
+            # Anomaly detection is a safety gate: an unavailable gate must
+            # never silently authorize a candidate trade.
+            logger.error("anomaly engine failed; blocking candidate: %s", exc)
+            anomaly = {"block": True, "checks": {
+                "engine": {"ok": False, "error": str(exc)}
+            }}
 
         store = self._store()
         if store is not None and regime_rep is not None:

@@ -24,6 +24,8 @@ APPROVAL RULE:
 from __future__ import annotations
 
 import logging
+import math
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Dict, Any, Optional
 
@@ -79,17 +81,67 @@ class EVDecisionEngine:
         spread_pts: float = 20.0,
         point: float = 0.01,
         slippage_pts: float = 10.0,
+        contract_size: Optional[float] = None,
+        probability_evidence_id: str = "",
+        probability_sample_size: int = 0,
+        probability_is_out_of_sample: bool = False,
+        probability_training_cutoff: str = "",
+        decision_time: Optional[str] = None,
     ) -> EVResult:
         """
         Evaluates EV for a proposed trade setup after deducting full execution costs.
         """
-        contract_size = DEFAULT_CONTRACT_SIZE.get(symbol, 100)
+        # Broker contract size and calibrated probability provenance are mandatory.
+        # Symbol-name guesses and raw consensus scores are not admissible evidence.
+        try:
+            numeric_values = (
+                float(entry_price), float(sl_price), float(tp_price), float(win_prob),
+                float(lot_size), float(spread_pts), float(point), float(slippage_pts),
+                float(contract_size),
+            )
+        except (TypeError, ValueError, OverflowError):
+            numeric_values = ()
+        try:
+            sample_size = int(probability_sample_size)
+            train_cutoff = datetime.fromisoformat(
+                str(probability_training_cutoff).replace("Z", "+00:00")
+            )
+            decision_dt = datetime.fromisoformat(
+                str(decision_time).replace("Z", "+00:00")
+            )
+            time_valid = (
+                train_cutoff.tzinfo is not None
+                and decision_dt.tzinfo is not None
+                and train_cutoff.astimezone(timezone.utc) < decision_dt.astimezone(timezone.utc)
+            )
+        except (TypeError, ValueError, OverflowError):
+            sample_size, time_valid = 0, False
+        if (not probability_evidence_id or sample_size < 100
+                or probability_is_out_of_sample is not True or not time_valid
+                or not numeric_values
+                or not all(math.isfinite(v) for v in numeric_values)
+                or not 0.0 < numeric_values[3] < 1.0
+                or numeric_values[4] <= 0 or numeric_values[5] < 0
+                or numeric_values[6] <= 0 or numeric_values[7] < 0
+                or numeric_values[8] <= 0):
+            return EVResult(
+                approved=False, ev=0.0, win_probability=0.0, loss_probability=1.0,
+                expected_profit=0.0, expected_loss=0.0, total_execution_cost=0.0,
+                spread_cost=0.0, commission_cost=0.0, slippage_cost=0.0,
+                net_rr_ratio=0.0,
+                reason="Missing or invalid calibrated probability evidence / broker contract size",
+            )
 
-        # 1. Price distance calculations
+        entry_price, sl_price, tp_price, win_prob, lot_size, spread_pts, point, slippage_pts, contract_size = numeric_values
+        geometry_valid = (
+            direction == "BUY" and sl_price < entry_price < tp_price
+        ) or (
+            direction == "SELL" and tp_price < entry_price < sl_price
+        )
         sl_dist = abs(entry_price - sl_price)
         tp_dist = abs(tp_price - entry_price)
 
-        if sl_dist == 0 or entry_price <= 0:
+        if not geometry_valid or sl_dist == 0 or entry_price <= 0:
             return EVResult(
                 approved=False, ev=0.0, win_probability=0.0, loss_probability=1.0,
                 expected_profit=0.0, expected_loss=0.0, total_execution_cost=0.0,
@@ -108,7 +160,7 @@ class EVDecisionEngine:
         total_execution_cost = spread_cost + commission_cost + slippage_cost
 
         # 4. Probabilities & EV
-        p_win = max(0.05, min(0.95, win_prob))
+        p_win = win_prob
         p_loss = 1.0 - p_win
 
         # EV = P(win) * GrossProfit - P(loss) * GrossLoss - TotalExecutionCost

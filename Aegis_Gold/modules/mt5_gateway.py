@@ -5,12 +5,14 @@ Multi-symbol MetaTrader 5 communication. Supports EURUSD + XAUUSD simultaneously
 
 import time
 import logging
+import math
 from collections import deque
 from datetime import datetime, timezone
 
 import MetaTrader5 as mt5
 
 from config import settings as cfg
+from quant_ai.execution.demo_guard import DemoGuard
 
 logger = logging.getLogger("aegis.mt5")
 
@@ -38,6 +40,90 @@ class MT5Gateway:
         self._tg_send = None
 
     # ── helpers ────────────────────────────────────────────────
+
+    def _demo_account_verified(self) -> bool:
+        """Fail closed unless MT5 confirms the connected account is DEMO."""
+        try:
+            account = mt5.account_info()
+            demo_mode = getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", None)
+            if account is None or demo_mode is None:
+                logger.critical("[DEMO GUARD] Account or DEMO trade-mode constant unavailable")
+                return False
+            if getattr(cfg, "DEMO_MODE", None) is not True:
+                logger.critical("[DEMO GUARD] config/settings.py must keep DEMO_MODE=True")
+                return False
+            # Use DemoGuard's central TRADING_MODE and ALLOW_LIVE_TRADING policy.
+            # Do not derive or override those values from the UI/application mode flag.
+            guard = DemoGuard(demo_trade_mode=demo_mode)
+            verdict = guard.check(account)
+            if not verdict.get("ok"):
+                logger.critical("[DEMO GUARD] BLOCKED: %s", verdict.get("reason"))
+                return False
+            return True
+        except Exception as exc:
+            logger.critical("[DEMO GUARD] Verification error; blocking: %s", exc)
+            return False
+
+    def _owns_position(self, position) -> bool:
+        """Fail closed unless a position belongs to this Aegis instance."""
+        owned_magic = getattr(position, "magic", None)
+        if owned_magic != cfg.MAGIC_NUMBER:
+            logger.warning(
+                "[POSITION OWNERSHIP] Refusing operation on ticket=%s magic=%s; expected=%s",
+                getattr(position, "ticket", "unknown"), owned_magic, cfg.MAGIC_NUMBER,
+            )
+            return False
+        return True
+
+    def _normalize_close_volume(self, requested_volume: float, position_volume: float, volume_step: float) -> float:
+        """Floor a partial-close request to broker step without exceeding the request or position."""
+        try:
+            requested = float(requested_volume)
+            available = float(position_volume)
+            step = float(volume_step)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Partial-close volumes must be numeric") from exc
+        if not all(math.isfinite(value) and value > 0 for value in (requested, available, step)):
+            raise ValueError("Partial-close volumes and broker step must be finite and positive")
+        bounded = min(requested, available)
+        steps = math.floor((bounded + 1e-12) / step)
+        normalized = round(steps * step, 8)
+        if normalized <= 0 or normalized > bounded + 1e-12:
+            raise ValueError("Partial-close volume is below broker minimum step or exceeds requested amount")
+        return normalized
+
+    def _order_result_accepted(self, result) -> bool:
+        """Return True for fully or partially executed MT5 trade requests."""
+        if result is None:
+            return False
+        retcode = getattr(result, "retcode", None)
+        done = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
+        partial = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
+        return retcode in (done, partial)
+
+    def _broker_request_check(self, request: dict, operation: str) -> bool:
+        """Ask the broker to validate the exact request before sending it."""
+        try:
+            checked = mt5.order_check(request)
+            if checked is None:
+                logger.error("[ORDER CHECK] %s rejected: broker returned no check result (%s)", operation, mt5.last_error())
+                return False
+            retcode = getattr(checked, "retcode", None)
+            accepted = {0, getattr(mt5, "TRADE_RETCODE_DONE", 10009)}
+            if retcode not in accepted:
+                logger.error("[ORDER CHECK] %s rejected: retcode=%s comment=%s", operation, retcode, getattr(checked, "comment", ""))
+                return False
+            return True
+        except Exception as exc:
+            logger.error("[ORDER CHECK] %s failed; blocking request: %s", operation, exc)
+            return False
+
+    def _execution_permitted(self, operation: str) -> bool:
+        """Require explicit opt-in plus a freshly verified DEMO account."""
+        if not bool(getattr(cfg, "EXECUTION_ENABLED", False)):
+            logger.warning("[EXECUTION DISABLED] %s blocked: AEGIS_DEMO_EXECUTION_ENABLED is not true", operation)
+            return False
+        return self._demo_account_verified()
 
     def set_telegram_callback(self, fn):
         """Inject a non-blocking Telegram send function."""
@@ -134,6 +220,10 @@ class MT5Gateway:
                     server=cfg.MT5_SERVER,
                 )
                 if ok:
+                    if not self._demo_account_verified():
+                        logger.critical("Connected MT5 account is not verifiably DEMO; shutting down")
+                        mt5.shutdown()
+                        return False
                     self._detect_all_symbols()
                     self._cache_symbols_info()
                     sym_list = ", ".join(self.active_symbols)
@@ -264,7 +354,7 @@ class MT5Gateway:
     def get_candles_m5(self, symbol: str, count: int = 100):
         """Fetch M5 OHLC candles for a symbol."""
         try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 0, count)
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 1, count)
             return rates if (rates is not None and len(rates) > 0) else []
         except Exception as exc:
             self._track_error(f"get_candles_m5_{symbol}", str(exc))
@@ -273,7 +363,7 @@ class MT5Gateway:
     def get_candles_m1(self, symbol: str, count: int = 20):
         """Fetch M1 OHLC candles for breakout detection."""
         try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M1, 0, count)
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M1, 1, count)
             return rates if (rates is not None and len(rates) > 0) else []
         except Exception as exc:
             self._track_error(f"get_candles_m1_{symbol}", str(exc))
@@ -282,7 +372,7 @@ class MT5Gateway:
     def get_candles_m15(self, symbol: str, count: int = 50):
         """Fetch M15 OHLC candles for pattern context analysis."""
         try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 0, count)
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 1, count)
             return rates if (rates is not None and len(rates) > 0) else []
         except Exception as exc:
             self._track_error(f"get_candles_m15_{symbol}", str(exc))
@@ -291,7 +381,7 @@ class MT5Gateway:
     def get_candles_m30(self, symbol: str, count: int = 40):
         """Fetch M30 OHLC candles for swing structure analysis."""
         try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M30, 0, count)
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M30, 1, count)
             return rates if (rates is not None and len(rates) > 0) else []
         except Exception as exc:
             self._track_error(f"get_candles_m30_{symbol}", str(exc))
@@ -300,7 +390,7 @@ class MT5Gateway:
     def get_candles_h1(self, symbol: str, count: int = 30):
         """Fetch H1 OHLC candles for session trend analysis."""
         try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 0, count)
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 1, count)
             return rates if (rates is not None and len(rates) > 0) else []
         except Exception as exc:
             self._track_error(f"get_candles_h1_{symbol}", str(exc))
@@ -309,7 +399,7 @@ class MT5Gateway:
     def get_candles_h4(self, symbol: str, count: int = 24):
         """Fetch H4 OHLC candles for institutional bias analysis."""
         try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H4, 0, count)
+            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H4, 1, count)
             return rates if (rates is not None and len(rates) > 0) else []
         except Exception as exc:
             self._track_error(f"get_candles_h4_{symbol}", str(exc))
@@ -326,7 +416,12 @@ class MT5Gateway:
                     "equity": info.equity,
                     "balance": info.balance,
                     "margin_free": info.margin_free,
+                    "margin": info.margin,
+                    "margin_level": info.margin_level,
                     "profit": info.profit,
+                    "login": info.login,
+                    "server": info.server,
+                    "trade_mode": info.trade_mode,
                 }
             return None
         except Exception as exc:
@@ -363,24 +458,58 @@ class MT5Gateway:
         except Exception:
             pass
 
-        if not min_lot  or min_lot  <= 0: min_lot  = 0.01
-        if not max_lot  or max_lot  <= 0: max_lot  = 100.0
-        if not lot_step or lot_step <= 0: lot_step = 0.01
+        if not min_lot or min_lot <= 0:
+            min_lot = 0.01
+        if not max_lot or max_lot <= 0:
+            max_lot = 100.0
+        if not lot_step or lot_step <= 0:
+            lot_step = 0.01
 
-        # Clamp volume to [min_lot, max_lot]
-        volume = max(min_lot, min(max_lot, float(volume)))
+        # Apply both global and per-symbol strategy caps. Never round upward
+        # beyond the configured risk cap or silently exceed broker minimums.
+        symbol_cfg = cfg.get_symbol_config(symbol)
+        configured_cap = min(
+            float(getattr(cfg, "MAX_LOT", 0.01)),
+            float(symbol_cfg.get("max_lot", getattr(cfg, "MAX_LOT", 0.01))),
+        )
+        effective_max = min(float(max_lot), configured_cap)
+        if configured_cap <= 0 or float(min_lot) > effective_max:
+            raise ValueError(
+                f"Broker minimum lot {min_lot} exceeds configured risk cap "
+                f"{configured_cap} for {symbol}; refusing order"
+            )
 
-        # Round volume to lot_step
-        if lot_step > 0:
-            steps = round(volume / lot_step)
-            volume = steps * lot_step
+        try:
+            requested = float(volume)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Requested lot is not numeric: {volume!r}") from exc
+        if not math.isfinite(requested) or requested <= 0:
+            raise ValueError(f"Requested lot must be finite and positive, got {requested}")
+        if not all(math.isfinite(float(value)) and float(value) > 0
+                   for value in (min_lot, max_lot, lot_step, effective_max)):
+            raise ValueError("Broker volume limits or configured lot cap are non-finite/invalid")
+        # Never raise a caller's risk-sized volume to the broker minimum.
+        # If the requested size is below the minimum, skip the trade instead:
+        # silently increasing it could exceed the risk budget and invalidate
+        # the margin precheck, which was performed using the requested volume.
+        if requested < float(min_lot):
+            raise ValueError(
+                f"Requested volume {requested} is below broker minimum {min_lot} for {symbol}; "
+                "refusing to increase position size"
+            )
+        volume = min(effective_max, requested)
 
-        # Precision calculation
-        step_str = f"{lot_step:.8f}".rstrip("0")
-        decimals = len(step_str.split(".")[1]) if "." in step_str else 2
-        decimals = min(decimals, 8)
+        # Floor to the broker's volume step to avoid rounding above the cap.
+        steps = int((volume + 1e-12) / float(lot_step))
+        volume = steps * float(lot_step)
+        step_str = f"{float(lot_step):.8f}".rstrip("0")
+        decimals = min(len(step_str.split(".")[1]) if "." in step_str else 2, 8)
         norm_vol = round(volume, decimals)
-        return max(min_lot, norm_vol)
+        if norm_vol < float(min_lot) or norm_vol > effective_max + 1e-12:
+            raise ValueError(
+                f"Normalized lot {norm_vol} violates [{min_lot}, {effective_max}] for {symbol}"
+            )
+        return norm_vol
 
     # ── order execution ────────────────────────────────────────
 
@@ -394,13 +523,26 @@ class MT5Gateway:
             "point": 0.01 if "XAU" in symbol.upper() else 0.00001,
             "digits": 2 if "XAU" in symbol.upper() else 5
         })
-        point = data["point"]
-        digits = data["digits"]
-        
+        try:
+            point = float(data["point"])
+            tp_pts = float(tp_pts)
+            sl_pts = None if sl_pts is None else float(sl_pts)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Point, TP points, and SL points must be numeric") from exc
+        digits = int(data["digits"])
+        if not math.isfinite(point) or point <= 0:
+            raise ValueError(f"Invalid symbol point size for {symbol}: {point!r}")
+        if not math.isfinite(tp_pts) or tp_pts < 0:
+            raise ValueError(f"TP points must be finite and non-negative, got {tp_pts!r}")
+        if sl_pts is not None and not math.isfinite(sl_pts):
+            raise ValueError(f"SL points must be finite, got {sl_pts!r}")
+        if direction not in ("BUY", "SELL"):
+            raise ValueError(f"Invalid order direction: {direction!r}")
+
         # Enforce Hard SL Floor if sl_pts is missing or below mandatory floor
         is_gold = "XAU" in symbol.upper() or "GOLD" in symbol.upper()
         default_floor_pts = 150 if is_gold else 40
-        
+
         if sl_pts is None or sl_pts < default_floor_pts:
             logger.warning(
                 f"[ALERT] [HARD SL FLOOR ENFORCED] Order for {symbol} requested with sl_pts={sl_pts}. "
@@ -414,6 +556,13 @@ class MT5Gateway:
             if tick is None:
                 raise ValueError(f"Cannot get tick for symbol {symbol}")
             price = tick.ask if direction == "BUY" else tick.bid
+
+        try:
+            price = float(price)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Entry price is not numeric for {symbol}: {price!r}") from exc
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError(f"Entry price must be finite and positive for {symbol}: {price!r}")
 
         if direction == "BUY":
             tp = price + tp_pts * point if tp_pts > 0 else 0.0
@@ -435,8 +584,14 @@ class MT5Gateway:
                 raise ValueError(f"INVALID SELL ORDER: TP ({tp:.5f}) must be < entry ({price:.5f})")
 
         sl_rounded = round(sl, digits)
-        if sl_rounded <= 0.0:
+        if not math.isfinite(sl_rounded) or sl_rounded <= 0.0:
             raise ValueError(f"CRITICAL SAFETY VIOLATION: Calculated SL price {sl_rounded} is invalid for {symbol}")
+        if tp_pts > 0:
+            tp_rounded = round(tp, digits)
+            if not math.isfinite(tp_rounded) or tp_rounded <= 0.0:
+                raise ValueError(f"CRITICAL SAFETY VIOLATION: Calculated TP price {tp_rounded} is invalid for {symbol}")
+        else:
+            tp_rounded = 0.0
 
         if type_filling is None:
             type_filling = self._get_filling_mode(symbol)
@@ -447,7 +602,7 @@ class MT5Gateway:
             "volume": lot,
             "type": order_type,
             "price": round(price, digits),
-            "tp": round(tp, digits) if tp_pts > 0 else 0.0,
+            "tp": tp_rounded,
             "sl": sl_rounded,  # GUARANTEED NON-ZERO
             "magic": cfg.MAGIC_NUMBER,
             "deviation": 5,
@@ -470,9 +625,15 @@ class MT5Gateway:
         logger.info("[OK] [SL SAFETY VERIFICATION PASSED] Mandatory broker-side SL floor active for all symbols.")
         return True
 
-    def execute_order(self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int):
+    def execute_order(self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int, session: str = "LONDON"):
         """Execute market order for a specific symbol with mandatory hard SL enforcement."""
         try:
+            if not self._execution_permitted("open order"):
+                return None, 0, 0
+            precheck = self.pre_execution_check(symbol, direction, session=session, lot=lot)
+            if not precheck.get("ok"):
+                logger.warning("[PRE-EXECUTION BLOCK] %s %s: %s", direction, symbol, precheck.get("reason"))
+                return None, float(precheck.get("latency_ms", 0.0)), 0
             tick = mt5.symbol_info_tick(symbol)
             if tick is None or symbol not in self.symbols_data:
                 return None, 0, 0
@@ -510,13 +671,46 @@ class MT5Gateway:
                 logger.error(f"[ORDER REJECTED] Invalid direction: {direction}")
                 return None, 0, 0
 
+            # Broker-side stop-distance validation uses the current symbol contract.
+            symbol_info = mt5.symbol_info(symbol)
+            if symbol_info is None:
+                logger.error("[ORDER REJECTED] Symbol contract unavailable for %s", symbol)
+                return None, 0, 0
+            min_stop_distance = float(getattr(symbol_info, "trade_stops_level", 0) or 0) * point
+            if direction == "BUY":
+                if price - request["sl"] < min_stop_distance:
+                    logger.error("[ORDER REJECTED] BUY SL violates broker stop level for %s", symbol)
+                    return None, 0, 0
+                if tp_pts > 0 and request["tp"] - price < min_stop_distance:
+                    logger.error("[ORDER REJECTED] BUY TP violates broker stop level for %s", symbol)
+                    return None, 0, 0
+            else:
+                if request["sl"] - price < min_stop_distance:
+                    logger.error("[ORDER REJECTED] SELL SL violates broker stop level for %s", symbol)
+                    return None, 0, 0
+                if tp_pts > 0 and price - request["tp"] < min_stop_distance:
+                    logger.error("[ORDER REJECTED] SELL TP violates broker stop level for %s", symbol)
+                    return None, 0, 0
+            if not self._broker_request_check(request, f"{direction} {symbol}"):
+                return None, 0, 0
+
             t0 = time.perf_counter()
             result = mt5.order_send(request)
             lat = (time.perf_counter() - t0) * 1000
 
-            if result and result.retcode == mt5.TRADE_RETCODE_DONE:
+            if self._order_result_accepted(result):
                 slippage = abs(result.price - price) / point if point else 0
-                logger.info(f"ORDER {direction} {symbol} lot={lot} sl={request['sl']} latency={lat:.0f}ms")
+                if result.retcode == getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010):
+                    logger.warning(
+                        "[PARTIAL FILL] %s %s: broker executed part of the requested volume; "
+                        "ticket=%s filled_volume=%s. Position tracking will record the fill.",
+                        direction, symbol, getattr(result, "order", None),
+                        getattr(result, "volume", "unknown"),
+                    )
+                else:
+                    logger.info(
+                        f"ORDER {direction} {symbol} lot={lot} sl={request['sl']} latency={lat:.0f}ms"
+                    )
                 return result, lat, slippage
             
             retcode = result.retcode if result else "N/A"
@@ -535,6 +729,7 @@ class MT5Gateway:
         direction: str,
         session: str = "LONDON",
         latency_abort_ms: float = 100.0,
+        lot: float = 0.01,
     ) -> dict:
         """
         Zero-Bypass pre-execution safety check (Phase 4 — Sniper Mode).
@@ -576,29 +771,34 @@ class MT5Gateway:
         # 3. Spread Check
         try:
             sym_info = mt5.symbol_info(symbol)
-            if sym_info:
-                spread_pts = sym_info.spread
-                spread_limit = cfg.SPREAD_LIMITS.get(session, 40)
-                if spread_pts > spread_limit:
+            if sym_info is None:
+                return {"ok": False, "reason": f"SYMBOL_INFO_UNAVAILABLE:{symbol}", "latency_ms": lat_ms, "spread": 0.0}
+            spread_pts = sym_info.spread
+            global_spread_limit = float(cfg.SPREAD_LIMITS.get(session, 40))
+            symbol_spread_limits = cfg.get_symbol_config(symbol).get("spread_limits", {})
+            symbol_spread_limit = float(symbol_spread_limits.get(session, global_spread_limit))
+            # Apply the stricter of the global and symbol-specific limits.
+            spread_limit = min(global_spread_limit, symbol_spread_limit)
+            if spread_pts > spread_limit:
                     return {
                         "ok": False,
                         "reason": f"SPREAD_TOO_WIDE:{spread_pts}pts>{spread_limit}pts({session})",
                         "latency_ms": lat_ms,
                         "spread": float(spread_pts),
                     }
-            else:
-                spread_pts = 0
         except Exception as _sp:
-            spread_pts = 0
+            return {"ok": False, "reason": f"SPREAD_CHECK_ERROR:{_sp}", "latency_ms": lat_ms, "spread": 0.0}
 
         # 4. Margin Check (0.01 lot minimum)
         try:
             price = tick.ask if direction == "BUY" else tick.bid
             margin_req = mt5.order_calc_margin(
                 mt5.ORDER_TYPE_BUY if direction == "BUY" else mt5.ORDER_TYPE_SELL,
-                symbol, 0.01, price
+                symbol, lot, price
             )
-            if margin_req is not None and acct.margin_free < margin_req:
+            if margin_req is None:
+                return {"ok": False, "reason": "MARGIN_CALCULATION_UNAVAILABLE", "latency_ms": lat_ms, "spread": float(spread_pts)}
+            if acct.margin_free < margin_req:
                 return {
                     "ok": False,
                     "reason": f"INSUFFICIENT_MARGIN:free={acct.margin_free:.2f}<required={margin_req:.2f}",
@@ -606,7 +806,7 @@ class MT5Gateway:
                     "spread": float(spread_pts),
                 }
         except Exception as _me:
-            logger.debug(f"[PRE_CHECK] Margin check error (non-fatal): {_me}")
+            return {"ok": False, "reason": f"MARGIN_CHECK_ERROR:{_me}", "latency_ms": lat_ms, "spread": float(spread_pts)}
 
         lat_ms = (_time.perf_counter() - t_start) * 1000
         return {"ok": True, "reason": "PRE_CHECK_PASS", "latency_ms": lat_ms, "spread": float(spread_pts)}
@@ -633,8 +833,10 @@ class MT5Gateway:
         return self.get_open_positions(symbol=symbol)
 
     def close_position(self, position):
-        """Market-close an open position with symbol awareness."""
+        """Market-close an Aegis-owned position with symbol awareness."""
         try:
+            if not self._owns_position(position):
+                return None
             symbol = position.symbol
             tick = mt5.symbol_info_tick(symbol)
             if tick is None: return None
@@ -656,15 +858,19 @@ class MT5Gateway:
                 "deviation": 10,
                 "type_filling": self._get_filling_mode(symbol),
             }
+            if not self._execution_permitted("close position") or not self._broker_request_check(request, "close position"):
+                return None
             result = mt5.order_send(request)
-            return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
+            return result if self._order_result_accepted(result) else None
         except Exception as exc:
             logger.error(f"Close error: {exc}")
             return None
 
     def close_partial_position(self, position, volume: float):
-        """Market-close a partial volume of an open position."""
+        """Partially close an Aegis-owned position."""
         try:
+            if not self._owns_position(position):
+                return None
             symbol = position.symbol
             tick = mt5.symbol_info_tick(symbol)
             if tick is None: return None
@@ -675,13 +881,14 @@ class MT5Gateway:
             
             price = tick.bid if position.type == mt5.ORDER_TYPE_BUY else tick.ask
             
-            # Ensure volume is rounded to broker volume step
+            # Floor partial-close volume to the broker step. Never round up
+            # above the caller's requested amount or the remaining position.
             vol_step = data.get("lot_step", 0.01)
-            volume = round(round(volume / vol_step) * vol_step, 2)
-            
-            # Safeguard volume to not exceed current position volume
-            if volume >= position.volume:
-                volume = position.volume
+            try:
+                volume = self._normalize_close_volume(volume, position.volume, vol_step)
+            except ValueError as exc:
+                logger.warning("[PARTIAL CLOSE BLOCKED] %s", exc)
+                return None
             
             request = {
                 "action": mt5.TRADE_ACTION_DEAL,
@@ -694,8 +901,10 @@ class MT5Gateway:
                 "deviation": 10,
                 "type_filling": self._get_filling_mode(symbol),
             }
+            if not self._execution_permitted("close position") or not self._broker_request_check(request, "close position"):
+                return None
             result = mt5.order_send(request)
-            return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
+            return result if self._order_result_accepted(result) else None
         except Exception as exc:
             logger.error(f"Close partial error: {exc}")
             return None
@@ -706,11 +915,33 @@ class MT5Gateway:
             pos = mt5.positions_get(ticket=ticket)
             if not pos: return False
             pos = pos[0]
-            
+            if not self._owns_position(pos) or getattr(pos, "symbol", None) != symbol:
+                return False
+
+            try:
+                new_sl = float(new_sl)
+            except (TypeError, ValueError, OverflowError):
+                logger.warning("[SL MODIFY BLOCKED] Non-numeric SL for ticket #%s", ticket)
+                return False
+            if not math.isfinite(new_sl) or new_sl <= 0:
+                logger.warning("[SL MODIFY BLOCKED] Invalid SL=%r for ticket #%s", new_sl, ticket)
+                return False
+
+            # Never widen an existing protective stop. BUY stops may only move
+            # up; SELL stops may only move down. A missing SL may be attached.
+            old_sl = float(getattr(pos, "sl", 0.0) or 0.0)
+            if old_sl > 0:
+                if pos.type == mt5.ORDER_TYPE_BUY and new_sl < old_sl:
+                    logger.warning("[SL MODIFY BLOCKED] Refusing to widen BUY stop for ticket #%s", ticket)
+                    return False
+                if pos.type == mt5.ORDER_TYPE_SELL and new_sl > old_sl:
+                    logger.warning("[SL MODIFY BLOCKED] Refusing to widen SELL stop for ticket #%s", ticket)
+                    return False
+
             data = self.symbols_data.get(symbol)
             if not data: return False
             digits = data["digits"]
-            
+
             request = {
                 "action": mt5.TRADE_ACTION_SLTP,
                 "symbol": symbol,
@@ -718,6 +949,8 @@ class MT5Gateway:
                 "sl": round(new_sl, digits),
                 "tp": pos.tp,
             }
+            if not self._execution_permitted("modify stop loss") or not self._broker_request_check(request, "modify stop loss"):
+                return False
             result = mt5.order_send(request)
             return result and result.retcode == mt5.TRADE_RETCODE_DONE
         except Exception:
@@ -730,6 +963,17 @@ class MT5Gateway:
             if not pos:
                 return False
             pos = pos[0]
+            if not self._owns_position(pos) or getattr(pos, "symbol", None) != symbol:
+                return False
+
+            try:
+                new_tp = float(new_tp)
+            except (TypeError, ValueError, OverflowError):
+                logger.warning("[TP MODIFY BLOCKED] Non-numeric TP for ticket #%s", ticket)
+                return False
+            if not math.isfinite(new_tp) or new_tp <= 0:
+                logger.warning("[TP MODIFY BLOCKED] Invalid TP=%r for ticket #%s", new_tp, ticket)
+                return False
 
             data = self.symbols_data.get(symbol)
             if not data:
@@ -743,6 +987,8 @@ class MT5Gateway:
                 "sl": pos.sl,                      # keep existing SL
                 "tp": round(new_tp, digits),        # update TP only
             }
+            if not self._execution_permitted("modify take profit") or not self._broker_request_check(request, "modify take profit"):
+                return False
             result = mt5.order_send(request)
             ok = result and result.retcode == mt5.TRADE_RETCODE_DONE
             if ok:
@@ -756,9 +1002,37 @@ class MT5Gateway:
             return False
 
     def close_all_positions(self):
-        """Close everything across all symbols."""
+        """Submit close requests for owned positions; acceptance is not position-state verification."""
         positions = self.get_open_positions()
+        if not positions:
+            return {"requested": 0, "accepted": 0, "not_accepted": 0}
+
+        accepted = 0
         for pos in positions:
-            self.close_position(pos)
-        if positions:
-            self._alert(f"🚨 CLOSED ALL {len(positions)} POSITIONS")
+            result = self.close_position(pos)
+            if result is not None:
+                # TRADE_RETCODE_DONE confirms the request result, not a fresh
+                # positions_get() observation of the remaining account state.
+                accepted += 1
+
+        not_accepted = len(positions) - accepted
+        if not_accepted == 0:
+            self._alert(
+                f"✅ CLOSE REQUESTS ACCEPTED: {accepted}/{len(positions)}. "
+                "Verify the remaining positions in MT5."
+            )
+        elif accepted == 0:
+            self._alert(
+                f"⛔ NO CLOSE REQUESTS ACCEPTED: 0/{len(positions)}. "
+                "Execution may be disabled or requests rejected; verify positions in MT5."
+            )
+        else:
+            self._alert(
+                f"⚠️ PARTIAL CLOSE REQUEST ACCEPTANCE: {accepted}/{len(positions)} accepted; "
+                f"{not_accepted} rejected or blocked. Verify positions in MT5."
+            )
+        return {
+            "requested": len(positions),
+            "accepted": accepted,
+            "not_accepted": not_accepted,
+        }

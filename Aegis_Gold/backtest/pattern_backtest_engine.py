@@ -27,7 +27,7 @@ import os
 import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -79,6 +79,8 @@ class PatternBacktestEngine:
         slippage_pts: float = 10.0,
         point: float = 0.01,
         initial_balance: float = 10000.0,
+        win_probability_provider: Optional[Callable[..., Dict[str, Any]]] = None,
+        contract_size: Optional[float] = None,
     ):
         self.symbol = symbol
         self.lot_size = lot_size
@@ -86,6 +88,17 @@ class PatternBacktestEngine:
         self.slippage_pts = slippage_pts
         self.point = point
         self.initial_balance = initial_balance
+        # Must be a point-in-time calibrator trained only on data before the
+        # evaluated decision. Raw consensus scores are not probabilities.
+        self.win_probability_provider = win_probability_provider
+        try:
+            self.contract_size = float(contract_size) if contract_size is not None else None
+        except (TypeError, ValueError, OverflowError):
+            self.contract_size = None
+        if self.contract_size is not None and (
+            not math.isfinite(self.contract_size) or self.contract_size <= 0
+        ):
+            self.contract_size = None
 
         self.trigger_engine = RealTimeEntryTriggerEngine()
         self.chase_detector = EntryChaseDetector()
@@ -112,6 +125,9 @@ class PatternBacktestEngine:
             "engine_veto": 0,
             "negative_ev": 0,
             "assertion_fail": 0,
+            "uncalibrated_probability": 0,
+            "contract_size_unavailable": 0,
+            "invalid_price_levels": 0,
         }
 
         equity = self.initial_balance
@@ -145,8 +161,17 @@ class PatternBacktestEngine:
 
                 direction = getattr(smc_res, "direction", "WAIT") if not isinstance(smc_res, dict) else smc_res.get("direction", "WAIT")
                 if direction in ("BUY", "SELL"):
-                    ob_high = getattr(smc_res, "ob_high", current_price + 10 * self.point) if not isinstance(smc_res, dict) else smc_res.get("ob_high", current_price + 10 * self.point)
-                    ob_low = getattr(smc_res, "ob_low", current_price - 10 * self.point) if not isinstance(smc_res, dict) else smc_res.get("ob_low", current_price - 10 * self.point)
+                    ob_high = getattr(smc_res, "ob_high", 0.0) if not isinstance(smc_res, dict) else smc_res.get("ob_high", 0.0)
+                    ob_low = getattr(smc_res, "ob_low", 0.0) if not isinstance(smc_res, dict) else smc_res.get("ob_low", 0.0)
+                    try:
+                        ob_high, ob_low = float(ob_high), float(ob_low)
+                    except (TypeError, ValueError, OverflowError):
+                        no_trade_reasons["invalid_price_levels"] += 1
+                        continue
+                    if (not math.isfinite(ob_high) or not math.isfinite(ob_low)
+                            or ob_low <= 0 or ob_high <= ob_low):
+                        no_trade_reasons["invalid_price_levels"] += 1
+                        continue
                     inval = ob_low - 5 * self.point if direction == "BUY" else ob_high + 5 * self.point
                     setup_lvl = ob_high if direction == "BUY" else ob_low
 
@@ -154,9 +179,11 @@ class PatternBacktestEngine:
                         setup_id=f"setup_{idx}",
                         symbol=self.symbol,
                         direction_bias=direction,
-                        formation_time=now - timedelta(minutes=15),
-                        information_available_time=now - timedelta(minutes=5),
-                        confirmation_time=now - timedelta(minutes=5),
+                        # SMCSignal does not expose formation/confirmation timestamps.
+                        # Never invent historical times; mark availability at decision time.
+                        formation_time=now,
+                        information_available_time=now,
+                        confirmation_time=now,
                         setup_level=setup_lvl,
                         invalidation_level=inval,
                         expiry_time=now + timedelta(minutes=30),
@@ -181,11 +208,11 @@ class PatternBacktestEngine:
 
             sl_price = consensus.component_scores.get("sl_price", 0.0)
             tp_price = consensus.component_scores.get("tp_price", 0.0)
-            if not sl_price or not tp_price:
-                sl_dist = 10.0 if "XAUUSD" in self.symbol else 0.0010
-                tp_dist = 30.0 if "XAUUSD" in self.symbol else 0.0030
-                sl_price = current_price - sl_dist if trigger.direction == "BUY" else current_price + sl_dist
-                tp_price = current_price + tp_dist if trigger.direction == "BUY" else current_price - tp_dist
+            if not self._valid_price_geometry(
+                trigger.direction, current_price, sl_price, tp_price
+            ):
+                no_trade_reasons["invalid_price_levels"] += 1
+                continue
 
             # 4. Chase & Staleness Gate
             chase_res = self.chase_detector.evaluate(active_setup, trigger, snapshot, sl_price, tp_price)
@@ -197,8 +224,29 @@ class PatternBacktestEngine:
             ask = current_price + (self.spread_pts * self.point) / 2.0
             bid = current_price - (self.spread_pts * self.point) / 2.0
             entry_price = ask if trigger.direction == "BUY" else bid
+            if not self._valid_price_geometry(
+                trigger.direction, entry_price, sl_price, tp_price
+            ):
+                no_trade_reasons["invalid_price_levels"] += 1
+                continue
 
-            win_prob = max(0.55, consensus.model_consensus / 100.0)
+            if (self.contract_size is None
+                    or not math.isfinite(float(self.contract_size))
+                    or float(self.contract_size) <= 0):
+                no_trade_reasons["contract_size_unavailable"] += 1
+                continue
+
+            calibrated = self._get_calibrated_win_probability(
+                consensus=consensus,
+                snapshot=snapshot,
+                trigger=trigger,
+                decision_time=now,
+            )
+            if calibrated is None:
+                no_trade_reasons["uncalibrated_probability"] += 1
+                continue
+            win_prob, probability_evidence_id, probability_sample_size, probability_training_cutoff = calibrated
+
             ev_res = self.ev_engine.evaluate_ev(
                 direction=trigger.direction,
                 entry_price=entry_price,
@@ -210,6 +258,12 @@ class PatternBacktestEngine:
                 spread_pts=self.spread_pts,
                 point=self.point,
                 slippage_pts=self.slippage_pts,
+                contract_size=self.contract_size,
+                probability_evidence_id=probability_evidence_id,
+                probability_sample_size=probability_sample_size,
+                probability_is_out_of_sample=True,
+                probability_training_cutoff=probability_training_cutoff,
+                decision_time=now.isoformat(),
             )
 
             if not ev_res.approved:
@@ -253,6 +307,62 @@ class PatternBacktestEngine:
 
         return self._build_pattern_report(trade_outcomes, no_trade_reasons, self.initial_balance, equity)
 
+    @staticmethod
+    def _valid_price_geometry(direction: str, entry: float, stop: float, target: float) -> bool:
+        try:
+            entry, stop, target = float(entry), float(stop), float(target)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not all(math.isfinite(v) and v > 0 for v in (entry, stop, target)):
+            return False
+        if direction == "BUY":
+            return stop < entry < target
+        if direction == "SELL":
+            return target < entry < stop
+        return False
+
+    def _get_calibrated_win_probability(
+        self,
+        consensus: UnifiedDecision,
+        snapshot: FrozenDecisionSnapshot,
+        trigger: EntryTrigger,
+        decision_time: datetime,
+    ) -> Optional[Tuple[float, str, int, str]]:
+        """Return probability and auditable OOS evidence, trained before decision time."""
+        if not callable(self.win_probability_provider):
+            return None
+        try:
+            evidence = self.win_probability_provider(
+                consensus=consensus,
+                snapshot=snapshot,
+                trigger=trigger,
+                decision_time=decision_time,
+                symbol=self.symbol,
+            )
+            if not isinstance(evidence, dict):
+                return None
+            value = float(evidence.get("probability"))
+            evidence_id = str(evidence.get("evidence_id") or "").strip()
+            sample_size = int(evidence.get("sample_size", 0))
+            is_oos = evidence.get("is_out_of_sample") is True
+            cutoff_raw = evidence.get("training_cutoff_time")
+            cutoff = datetime.fromisoformat(str(cutoff_raw).replace("Z", "+00:00"))
+            decision_dt = decision_time
+            if cutoff.tzinfo is None or decision_dt.tzinfo is None:
+                return None
+            cutoff = cutoff.astimezone(timezone.utc)
+            decision_dt = decision_dt.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError, ArithmeticError):
+            return None
+        except Exception as exc:
+            logger.warning("[PATTERN BACKTEST] Probability calibration unavailable: %s", exc)
+            return None
+        if (not evidence_id or sample_size < 100 or not is_oos
+                or cutoff >= decision_dt
+                or not math.isfinite(value) or not 0.0 < value < 1.0):
+            return None
+        return value, evidence_id, sample_size, cutoff.isoformat()
+
     def _simulate_pattern_outcome(
         self,
         idx: int,
@@ -269,7 +379,7 @@ class PatternBacktestEngine:
         if not future_bars:
             return None
 
-        contract_size = 100 if "XAUUSD" in self.symbol else 100000
+        contract_size = float(self.contract_size)
         direction = trigger.direction
         sl_dist = abs(entry_price - sl_price)
         tp_dist = abs(tp_price - entry_price)

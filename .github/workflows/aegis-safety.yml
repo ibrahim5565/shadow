@@ -1,0 +1,56 @@
+name: Aegis safety checks
+
+on:
+  push:
+    branches:
+      - "aegis/safety-hardening"
+  pull_request:
+    branches:
+      - "shadow"
+
+jobs:
+  static-and-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest numpy pandas scipy psutil python-dotenv requests urllib3
+      - name: Compile application packages and legacy guards
+        run: |
+          python -m compileall -q Aegis_Gold/brain
+          python -m compileall -q Aegis_Gold/core
+          python -m compileall -q Aegis_Gold/modules
+          python -m compileall -q Aegis_Gold/quant_ai
+          python -m py_compile Aegis_Gold/start_aegis.py Aegis_Gold/watchdog.py
+          python -m py_compile Aegis_Gold/archive/BOT_FINAL.py Aegis_Gold/archive/BOT_WORKING.py
+          python -m py_compile Aegis_Gold/archive/PRODUCTION_BOT.py Aegis_Gold/archive/TRADE_NOW.py
+          python -m py_compile mt5_rsi_bot.py
+      - name: Run safety regression tests
+        run: |
+          pytest -q \
+            Aegis_Gold/tests/test_demo_guard_fail_closed.py \
+            Aegis_Gold/tests/test_demo_unrestricted_mode.py \
+            Aegis_Gold/tests/test_pattern_audit_buy_sell_symmetry.py \
+            Aegis_Gold/tests/test_pattern_audit_no_lookahead.py \
+            Aegis_Gold/tests/test_pattern_audit_wait_confidence_zero.py \
+            Aegis_Gold/tests/test_wait_confidence_invariant.py \
+            Aegis_Gold/tests/test_legacy_execution_disabled.py \
+            Aegis_Gold/tests/test_sl_enforcement.py \
+            Aegis_Gold/tests/test_telegram_safe_controls.py \
+            Aegis_Gold/tests/test_quant_risk_engine_safety.py \
+            Aegis_Gold/tests/test_quant_backtest_safety.py \
+            Aegis_Gold/tests/test_authorization_paths.py \
+            Aegis_Gold/tests/test_candle_execution_marking.py \
+            Aegis_Gold/tests/test_closed_candle_ndarray.py \
+            Aegis_Gold/tests/test_free_llm_analyst.py \
+            Aegis_Gold/tests/test_pattern_backtest.py \
+            Aegis_Gold/tests/test_ev_decision_engine.py \
+            Aegis_Gold/tests/test_walk_forward_validator.py \
+            Aegis_Gold/tests/test_pattern_outcome_tracker.py \
+            Aegis_Gold/tests/test_trade_history_guard.py \
+            Aegis_Gold/tests/test_breakeven_accounting.py

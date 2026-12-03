@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
-import MetaTrader5 as mt5
-import time, sys, os, numpy as np
-import psutil
-from datetime import datetime
+"""Disabled legacy Aegis entry point: SINGLE_CLEAN_BOT.py.
+
+This archived launcher is retained for historical reference only. It must not
+connect to MT5, submit orders, start background workers, or restart processes.
+Use start_aegis.py only after the safety review is complete.
+"""
+raise SystemExit("BLOCKED: archived Aegis launcher is disabled.")

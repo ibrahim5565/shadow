@@ -1,8 +1,3 @@
-Set WshShell = WScript.CreateObject("WScript.Shell")
-strDesktop = WshShell.SpecialFolders("Desktop")
-Set oShellLink = WshShell.CreateShortcut(strDesktop & "\Start Aegis Gold.lnk")
-oShellLink.TargetPath = "D:\Trading\run_aegis.bat"
-oShellLink.WorkingDirectory = "D:\Trading"
-oShellLink.Description = "Launch MetaTrader 5, Aegis Gold Bot and Dashboard UI"
-oShellLink.Save
-WScript.Echo "Shortcut created successfully on your Desktop!"
+' Legacy desktop shortcut creator disabled.
+' The old shortcut targeted the automatic watchdog launcher.
+WScript.Echo "BLOCKED: automatic Aegis shortcut creation is disabled."

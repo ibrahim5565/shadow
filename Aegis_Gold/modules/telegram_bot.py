@@ -5,6 +5,7 @@ Security-filtered by chat ID.
 """
 
 import logging
+import math
 import threading
 import time
 import csv
@@ -214,6 +215,16 @@ class TelegramBot:
         sym_display = symbol or getattr(result, 'symbol', 'XAUUSD')
         
         pattern_tier = getattr(decision, 'pattern_tier', 'scalp')
+        try:
+            filled_lot = float(getattr(result, "volume", 0.0) or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            filled_lot = 0.0
+        if math.isfinite(filled_lot) and filled_lot > 0:
+            lot_display = f"{filled_lot:g}"
+        elif getattr(result, "retcode", None) == 10010:  # MT5 TRADE_RETCODE_DONE_PARTIAL
+            lot_display = "UNKNOWN (partial fill; reconcile in MT5)"
+        else:
+            lot_display = f"{decision.lot:g} (requested; fill volume unavailable)"
 
         text = (
             f"🚀 <b>[{mode}] [{pattern_tier.upper()}] {technique} TRADE OPENED</b>\n"
@@ -224,7 +235,7 @@ class TelegramBot:
             f"─────────────────────────\n"
             f"Entry        : <code>{result.price:.5f}</code>\n"
             f"TP           : {decision.tp_points}pts\n"
-            f"Lot Size     : {decision.lot}\n"
+            f"Lot Size     : {lot_display}\n"
             f"─────────────────────────\n"
             f"Pattern Tier : <b>{pattern_tier.upper()}</b>\n"
             f"Pattern      : {pattern}\n"
@@ -577,10 +588,37 @@ class TelegramBot:
             "/help           — Display this help message"
         )
 
+    @staticmethod
+    def _format_close_result(result):
+        """Report close-request acceptance without claiming positions are closed."""
+        if not isinstance(result, dict):
+            return (
+                "Close status unavailable. Verify all open positions directly in MT5. "
+                "Order execution may be disabled."
+            )
+        requested = int(result.get("requested", 0) or 0)
+        accepted = int(result.get("accepted", 0) or 0)
+        not_accepted = int(result.get("not_accepted", max(0, requested - accepted)) or 0)
+        if requested == 0:
+            return "No Aegis-owned open positions were found."
+        return (
+            f"Close requests accepted: {accepted}/{requested}; "
+            f"not accepted: {not_accepted}. "
+            "Acceptance is not proof of closure—verify remaining positions in MT5."
+        )
+
     def _cmd_start_bot(self, args):
-        if self.on_resume:
-            self.on_resume()
-        self.send("▶️ Aegis-Gold Brain: Trading ENABLED.")
+        resumed = self.on_resume() if self.on_resume else False
+        if resumed is not True:
+            self.send(
+                "⛔ Resume was not confirmed. A persisted risk lock or missing handler "
+                "may be blocking it. Check /status. MT5 order execution remains HARD-DISABLED."
+            )
+            return
+        self.send(
+            "▶️ Aegis-Gold strategy loop unpaused. "
+            "MT5 order execution remains HARD-DISABLED; no new orders can be sent."
+        )
 
     def _cmd_stop_bot(self, args):
         if self.on_pause:
@@ -588,16 +626,17 @@ class TelegramBot:
         self.send("⏸ Aegis-Gold Brain: Trading DISABLED.")
 
     def _cmd_kill_switch(self, args):
-        if self.on_close_all:
-            self.on_close_all()
+        close_result = self.on_close_all() if self.on_close_all else None
         if self.on_stop_today:
             self.on_stop_today()
-        self.send("🚨 KILL SWITCH ACTIVATED.\n- All positions closed.\n- Trading stopped for today.")
+        self.send(
+            "🚨 KILL SWITCH ACTIVATED. New entries are stopped for today.\n"
+            + self._format_close_result(close_result)
+        )
 
     def _cmd_close_all(self, args):
-        if self.on_close_all:
-            self.on_close_all()
-        self.send("🗑️ Closing all open positions...")
+        close_result = self.on_close_all() if self.on_close_all else None
+        self.send(self._format_close_result(close_result))
 
     def _cmd_stop_today(self, args):
         if self.on_stop_today:
@@ -610,10 +649,10 @@ class TelegramBot:
         self.send("⏹️ Trading stopped/paused for today. No new trades will be opened.")
 
     def _cmd_restart(self, args):
-        self.send("🔄 Initiating clean restart via Watchdog daemon...")
-        import sys
-        time.sleep(1)
-        sys.exit(-999)
+        self.send(
+            "⛔ Automatic restart is disabled. "
+            "Stop Aegis manually and relaunch with start_aegis.py after reviewing logs."
+        )
 
     def _cmd_health(self, args):
         if self.on_health:
@@ -667,11 +706,14 @@ class TelegramBot:
 
 
     def _cmd_emergencyclose(self, args):
-        if self.on_close_all:
-            self.on_close_all()
+        close_result = self.on_close_all() if self.on_close_all else None
         if self.on_stop_today:
             self.on_stop_today()
-        self.send("🚨 <b>EMERGENCY CLOSE ACTIVATED</b>\nAll positions closed and trading stopped for today!")
+        self.send(
+            "🚨 <b>EMERGENCY STOP ACTIVATED</b>\n"
+            "New entries are stopped for today.\n"
+            + self._format_close_result(close_result)
+        )
 
     def _cmd_status(self, args):
         if self.get_status:

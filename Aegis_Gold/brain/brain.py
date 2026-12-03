@@ -1,5 +1,3 @@
-from brain.ABSOLUTE_NEVER_PAUSE_ENFORCER import activate_absolute_never_pause
-
 """
 The Brain Decision Engine v5.0 — EQS-Gated Multi-Path Engine
 
@@ -15,10 +13,11 @@ Pattern fallback gate: EQS >= adaptive threshold (replaces flat 50% gate).
 import logging
 import statistics
 import json
+import math
 import time
 import pandas as pd
 import numpy as np
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass, field
 from typing import Any
 from config import settings as cfg
@@ -74,6 +73,13 @@ class Decision:
     target_usd: float = 3.50
     risk_usd: float = 0.0
     trade_authorization: Any = None
+    # Only populated by a validated OOS edge/cost pipeline; defaults fail closed.
+    expected_value_usd: float | None = None
+    edge_evidence_id: str = ""
+    spread_cost_usd: float | None = None
+    cost_model_id: str = ""
+    entry_price: float = 0.0
+    signal_timestamp: Any = None
 
     def __post_init__(self):
         if self.action == "TRADE" and self.sl_points <= 0:
@@ -104,12 +110,13 @@ def compute_eqs(candles_m5, direction: str, sl_pts: int, tp_pts: int,
             candles_m5=candles_m5, direction=direction, sl_pts=sl_pts,
             tp_pts=tp_pts, symbol=symbol, lot=lot
         )
+        ev_value = float(m_res.expected_value)
         return {
             'eqs':              m_res.mds,
             'mds':              m_res.mds,
-            'quant_score':      m_res.component_scores.get('quant', 0.60),
-            'ev_approved':      m_res.expected_value >= 0.0,
-            'ev':               m_res.expected_value,
+            'quant_score':      m_res.component_scores.get('quant', 0.0),
+            'ev_approved':      math.isfinite(ev_value) and ev_value > 0.0,
+            'ev':               ev_value,
             'win_prob':         m_res.win_probability,
             'market_regime':    m_res.market_regime,
             'blocked':          m_res.blocked,
@@ -118,11 +125,12 @@ def compute_eqs(candles_m5, direction: str, sl_pts: int, tp_pts: int,
             'uncertainty':      m_res.uncertainty,
         }
     except Exception as _mde_err:
-        logger.debug(f"[EQS] MetaDecisionEngine compute fallback: {_mde_err}")
+        logger.warning(f"[EQS] MetaDecisionEngine unavailable; fail closed: {_mde_err}")
         return {
-            'eqs': 0.60, 'mds': 0.60, 'quant_score': 0.60,
-            'ev_approved': True, 'ev': 0.0, 'win_prob': 0.50, 'market_regime': 'UNKNOWN',
-            'blocked': False, 'block_reason': '', 'component_scores': {}, 'uncertainty': 0.20
+            'eqs': 0.0, 'mds': 0.0, 'quant_score': 0.0,
+            'ev_approved': False, 'ev': 0.0, 'win_prob': 0.0, 'market_regime': 'UNKNOWN',
+            'blocked': True, 'block_reason': 'META_DECISION_ENGINE_UNAVAILABLE',
+            'component_scores': {}, 'uncertainty': 1.0
         }
 
 
@@ -181,7 +189,7 @@ def get_pattern_entry_signal(
     - Conflicting bullish + bearish patterns → HOLD (Log CONFLICTING_PATTERNS)
     
     Closed Candle Enforced (Requirement 7):
-    - MT5 copy_rates_from_pos(sym, tf, 0, count): index -1 is active unclosed bar.
+    - MT5 gateway requests start_pos=1, so the final supplied bar is the latest completed candle.
       Index -2 is latest completed closed bar.
     - Slices to closed candles so entry only evaluates closed candles.
     
@@ -470,57 +478,112 @@ def _calc_lot(sym_cfg: dict, risk_mgr) -> float:
     return lot
 
 
-def _estimate_spread_cost(symbol: str, spread_pts: float, point: float, lot: float) -> float:
-    """Rough USD estimate of spread cost for a trade."""
-    if spread_pts <= 0 or point <= 0:
-        return 0.0
+def _closed_bar_data_timestamp(value, timeframe_seconds: int = 300):
+    """Return the close-time ISO timestamp for an MT5 bar-open timestamp."""
+    if value is None:
+        return None
     try:
-        return spread_pts * point * lot * 100.0
-    except Exception:
-        return 0.0
+        if hasattr(value, "to_pydatetime"):
+            value = value.to_pydatetime()
+        if isinstance(value, datetime):
+            dt = value
+        else:
+            try:
+                epoch = float(value)
+                if not math.isfinite(epoch):
+                    return None
+                dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
+            except (TypeError, ValueError, OverflowError):
+                dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        return (dt + timedelta(seconds=timeframe_seconds)).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def _attach_authorization(decision, symbol: str, candles_m5, spread: float, point: float,
                           risk_mgr, lot: float, macro_bias: str = "NEUTRAL",
                           source_path: str = "PATH_1", signal_type: str = "SMC_STRUCTURAL",
-                          anti_duplicate_engine=None) -> Decision:
+                          anti_duplicate_engine=None, session: str = "LONDON",
+                          current_equity: float = 0.0) -> Decision:
     """
-    v6.0 canonical authorization builder.
-    Converts a raw TRADE Decision from any path into one carrying a valid
-    TradeAuthorization.  If the authorization cannot be built, the decision is
-    downgraded to WAIT with a specific reason code.
+    Attach authorization only when measured out-of-sample edge, broker-aware
+    execution costs, risk, and a real closed-bar timestamp are supplied.
+    Missing evidence is a WAIT; no synthetic EV or default model scores.
     """
+    if decision.action != "TRADE":
+        return decision
+
+    def _wait(reason_code: str) -> Decision:
+        logger.warning("[%s] Trade authorization blocked: %s", symbol, reason_code)
+        return Decision(
+            action="WAIT",
+            direction=getattr(decision, "direction", "NA"),
+            pattern_direction=getattr(decision, "pattern_direction", "NA"),
+            lot=0.0,
+            tp_points=getattr(decision, "tp_points", 0),
+            sl_points=getattr(decision, "sl_points", 0),
+            confidence=0,
+            grade="F",
+            reason=f"AUTHORIZATION_FAILED: {reason_code}",
+            pattern=getattr(decision, "pattern", "NONE"),
+            rr_ratio=getattr(decision, "rr_ratio", 0.0),
+            thought_log=getattr(decision, "thought_log", []),
+            signal_source=source_path,
+            atr_estimate=getattr(decision, "atr_estimate", 0.0),
+            entry_price=getattr(decision, "entry_price", 0.0),
+            signal_timestamp=getattr(decision, "signal_timestamp", None),
+        )
+
     try:
-        if decision.action != "TRADE":
-            return decision
-
-        # Build a TradeCandidate from the Decision
         from brain.trade_candidate import TradeCandidate
-        from brain.authorization_builder import build_trade_authorization
+        from brain.authorization_builder import (
+            build_trade_authorization,
+            WAIT_NO_EDGE_EVIDENCE,
+            WAIT_COST_MODEL_UNAVAILABLE,
+            WAIT_NEGATIVE_EV,
+            WAIT_CAUSALITY_FAILURE,
+        )
 
-        entry_px = decision.entry_price if getattr(decision, "entry_price", 0.0) else 0.0
-        if entry_px <= 0:
-            try:
-                # NOTE: dict.get(key, default) evaluates `default` eagerly, so
-                # never index a dict candle positionally inside get() — use a
-                # safe explicit close lookup instead (BUGFIX: entry_price was
-                # silently 0.0 for dict-style candles).
-                last_c = candles_m5[-1]
-                if isinstance(last_c, dict):
-                    entry_px = float(last_c.get("close") or last_c.get("c") or 0.0)
-                elif hasattr(last_c, "close"):
-                    entry_px = float(last_c.close)
-                else:
-                    entry_px = float(last_c[4])
-            except Exception:
-                entry_px = 0.0
+        edge_evidence_id = str(getattr(decision, "edge_evidence_id", "") or "").strip()
+        cost_model_id = str(getattr(decision, "cost_model_id", "") or "").strip()
+        if not edge_evidence_id:
+            return _wait(WAIT_NO_EDGE_EVIDENCE)
+        if not cost_model_id:
+            return _wait(WAIT_COST_MODEL_UNAVAILABLE)
 
-        sl_px = entry_px - decision.sl_points * point if decision.direction == "BUY" else entry_px + decision.sl_points * point
-        tp_px = entry_px + decision.tp_points * point if decision.direction == "BUY" else entry_px - decision.tp_points * point
-        rr = decision.rr_ratio if getattr(decision, "rr_ratio", 0.0) > 0 else (
+        try:
+            expected_value = float(decision.expected_value_usd)
+            spread_cost = float(decision.spread_cost_usd)
+            risk_usd = float(decision.risk_usd)
+            entry_px = float(decision.entry_price)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return _wait(WAIT_NEGATIVE_EV)
+
+        if (not all(math.isfinite(v) for v in
+                    (expected_value, spread_cost, risk_usd, entry_px))
+                or expected_value <= 0 or spread_cost <= 0
+                or risk_usd <= 0 or entry_px <= 0):
+            return _wait(WAIT_NEGATIVE_EV)
+
+        data_timestamp = _closed_bar_data_timestamp(
+            getattr(decision, "signal_timestamp", None)
+        )
+        if not data_timestamp:
+            return _wait(WAIT_CAUSALITY_FAILURE)
+
+        sl_px = (entry_px - decision.sl_points * point
+                 if decision.direction == "BUY"
+                 else entry_px + decision.sl_points * point)
+        tp_px = (entry_px + decision.tp_points * point
+                 if decision.direction == "BUY"
+                 else entry_px - decision.tp_points * point)
+        rr = decision.rr_ratio if decision.rr_ratio > 0 else (
             decision.tp_points / max(1, decision.sl_points)
         )
-        ev = decision.target_usd * 0.5 - decision.risk_usd * 0.5  # rough EV estimate
 
         candidate = TradeCandidate(
             symbol=symbol,
@@ -528,15 +591,16 @@ def _attach_authorization(decision, symbol: str, candles_m5, spread: float, poin
             signal_type=getattr(decision, "signal_type", signal_type),
             source_path=source_path,
             macro_bias=macro_bias,
-            macro_score=0.60,
-            setup_score=max(0.0, min(1.0, float(getattr(decision, "structure_score", 50)) / 100.0)),
-            trigger_score=max(0.0, min(1.0, float(getattr(decision, "entry_score", 50)) / 100.0)),
-            quant_score=0.60,
-            ml_score=0.50,
-            pattern_score=max(0.0, min(1.0, float(getattr(decision, "consensus_score", 0.6)))),
-            expected_value=ev,
+            # No calibrated macro/quant/ML scores are currently wired to this path.
+            macro_score=0.0,
+            setup_score=0.0,
+            trigger_score=0.0,
+            quant_score=0.0,
+            ml_score=0.0,
+            pattern_score=0.0,
+            expected_value=expected_value,
             risk_reward=rr,
-            spread_cost=_estimate_spread_cost(symbol, spread, point, lot),
+            spread_cost=spread_cost,
             entry_price=entry_px,
             stop_loss=sl_px,
             take_profit=tp_px,
@@ -545,9 +609,12 @@ def _attach_authorization(decision, symbol: str, candles_m5, spread: float, poin
             lot=lot,
             confidence=float(decision.confidence) / 100.0,
             timestamp=datetime.now(timezone.utc).isoformat(),
-            data_timestamp=datetime.now(timezone.utc).isoformat(),
+            data_timestamp=data_timestamp,
             causal_valid=True,
-            risk_valid=ev > 0 and rr >= 1.25,
+            risk_valid=expected_value > 0 and risk_usd > 0 and rr >= 1.25,
+            edge_evidence_id=edge_evidence_id,
+            cost_model_id=cost_model_id,
+            risk_usd=risk_usd,
         )
 
         auth = build_trade_authorization(
@@ -556,35 +623,24 @@ def _attach_authorization(decision, symbol: str, candles_m5, spread: float, poin
             spread_pts=spread,
             point=point,
             anti_duplicate_engine=anti_duplicate_engine,
+            session=session,
+            current_equity=current_equity,
         )
 
         if auth is not None and auth.authorized:
             decision.trade_authorization = auth
             logger.info(
                 f"[TRADE-AUTHORIZED] symbol={symbol} source={source_path} "
-                f"auth_id={auth.authorization_id} type={signal_type} rr={rr:.2f}"
+                f"auth_id={auth.authorization_id} type={signal_type} rr={rr:.2f} "
+                f"edge_evidence={edge_evidence_id} cost_model={cost_model_id}"
             )
             return decision
 
-        # Authorization failed — downgrade to WAIT
         reason_code = getattr(candidate, "wait_reason", "WAIT_AUTHORIZATION_FAILED") or "WAIT_AUTHORIZATION_FAILED"
-        logger.info(
-            f"[TRADE-REJECTED] symbol={symbol} source={source_path} reason={reason_code}"
-        )
-        return Decision(
-            action="WAIT",
-            direction=decision.direction,
-            lot=lot,
-            confidence=decision.confidence,
-            grade=decision.grade,
-            reason=f"AUTHORIZATION_FAILED: {reason_code}",
-            thought_log=getattr(decision, "thought_log", []),
-            signal_source=source_path,
-            atr_estimate=getattr(decision, "atr_estimate", 0.0),
-        )
+        return _wait(reason_code)
     except Exception as _auth_err:
-        logger.warning(f"[{symbol}] Authorization attach error: {_auth_err}")
-        return decision
+        logger.warning("[%s] Authorization attach error; fail closed: %s", symbol, _auth_err)
+        return _wait("WAIT_AUTHORIZATION_FAILED")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -604,6 +660,9 @@ def verify_direction_integrity(decision) -> bool:
     logging a CRITICAL direction-integrity failure) on any violation.
     """
     if getattr(decision, "action", "") != "TRADE":
+        # WAIT/HOLD is not a confidence-bearing signal. Keep any diagnostic
+        # candidate quality in its own fields; final trade confidence is zero.
+        decision.confidence = 0
         return True
 
     pattern_dir = getattr(decision, "pattern_direction", "NA")
@@ -617,6 +676,7 @@ def verify_direction_integrity(decision) -> bool:
             f"direction={final_dir}). DO NOT TRADE."
         )
         decision.action = "WAIT"
+        decision.confidence = 0
         decision.reason = "DIRECTION_INTEGRITY_FAILURE: no authoritative pattern direction"
         return False
 
@@ -626,6 +686,7 @@ def verify_direction_integrity(decision) -> bool:
             f"but final decision.direction={final_dir}. DO NOT TRADE."
         )
         decision.action = "WAIT"
+        decision.confidence = 0
         decision.reason = (
             f"DIRECTION_INTEGRITY_FAILURE: pattern={pattern_dir}, final={final_dir}"
         )
@@ -639,6 +700,20 @@ def verify_direction_integrity(decision) -> bool:
 # ─────────────────────────────────────────────────────────────
 # Main decision engine
 # ─────────────────────────────────────────────────────────────
+
+def mark_candle_traded(symbol: str, candle_timestamp) -> None:
+    """Mark a closed candle as traded only after MT5 confirms an accepted fill."""
+    if not symbol or candle_timestamp is None:
+        return
+    if not hasattr(_decide_impl, "_analyzed_candles"):
+        _decide_impl._analyzed_candles = {}
+    if not hasattr(_decide_impl, "_traded_candles"):
+        _decide_impl._traded_candles = {}
+    _decide_impl._processed_candles = _decide_impl._traded_candles
+    key = f"{symbol}_{candle_timestamp}"
+    _decide_impl._traded_candles[key] = time.time()
+    _decide_impl._processed_candles[key] = time.time()
+
 
 def _emit_decision_trace(symbol, gate, decision) -> None:
     """Measurement-only trace of the final decision (no behavior change).
@@ -696,7 +771,7 @@ def _extract_candle_time(candle):
 
 def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
                  spread: float, point: float, symbol: str = "XAUUSD",
-                 candles_m1=None) -> Decision:
+                 candles_m1=None, candles_are_closed: bool = False) -> Decision:
     """
     AEGIS GOLD — FINAL ARCHITECTURE: PATTERN-ONLY ENTRY SYSTEM
     
@@ -720,11 +795,19 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
     # ═══════════════════════════════════════════════════════════
     candle_timestamp = None
     try:
-        sig_candle = candles_m5[-2] if (candles_m5 is not None and len(candles_m5) >= 2) else (candles_m5[-1] if candles_m5 is not None and len(candles_m5) > 0 else None)
+        if candles_m5 is not None and len(candles_m5) > 0:
+            # Gateway callers explicitly identify whether the supplied tail
+            # contains a forming bar. copy_rates_from_pos(start_pos=1) is
+            # already closed-only, so its latest supplied bar is [-1].
+            signal_idx = -1 if candles_are_closed or len(candles_m5) < 2 else -2
+            sig_candle = candles_m5[signal_idx]
+        else:
+            signal_idx = -1
+            sig_candle = None
         candle_timestamp = _extract_candle_time(sig_candle)
         if candle_timestamp is None and hasattr(candles_m5, "iloc") and len(candles_m5) > 0:
-            # DataFrame fallback: positional row, "time" column when present.
-            idx = -2 if len(candles_m5) >= 2 else -1
+            # DataFrame fallback: use the same row as the signal candle.
+            idx = signal_idx
             try:
                 candle_timestamp = candles_m5.iloc[idx]["time"] if "time" in candles_m5.columns else idx
             except Exception:
@@ -804,7 +887,9 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
     # ═══════════════════════════════════════════════════════════
     # 1. AUTHORITATIVE PATTERN ENTRY SIGNAL (Requirements 1, 2, 3, 9, 14, 15)
     # ═══════════════════════════════════════════════════════════
-    pattern_dir, pat_entry = get_pattern_entry_signal(candles_m5, point=point, symbol=symbol)
+    pattern_dir, pat_entry = get_pattern_entry_signal(
+        candles_m5, point=point, symbol=symbol, is_closed_only=candles_are_closed
+    )
 
     if pattern_dir == "HOLD":
         thoughts.append(_build_thought(
@@ -839,46 +924,63 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
         True
     ))
 
-    risk_approved = True
-    risk_rejection_reason = ""
+    risk_approved = False
+    risk_rejection_reason = "RISK_MANAGER_UNAVAILABLE"
     try:
+        equity_now = float(account.get("equity")) if isinstance(account, dict) else float("nan")
+        if (risk_mgr is None or not math.isfinite(equity_now) or equity_now <= 0
+                or not math.isfinite(float(spread)) or float(spread) <= 0
+                or not math.isfinite(float(point)) or float(point) <= 0):
+            raise ValueError("risk manager, positive equity, observed spread and point are required")
+
         fake_struct = type("S", (), {
-            "sl_distance": int(abs(pat_entry.entry_price - pat_entry.stop_loss) / point) if point > 0 else 150,
+            "sl_distance": int(abs(pat_entry.entry_price - pat_entry.stop_loss) / point),
             "position": "PATTERN_ZONE",
             "preferred_direction": pattern_dir,
             "confluence_score": int(pat_entry.confidence),
         })()
         risk_eval = evaluate_risk(account, fake_struct, candles_m5, risk_mgr, session, spread)
-        risk_approved = getattr(risk_eval, "approved", True)
+        risk_approved = getattr(risk_eval, "approved", False) is True
         risk_rejection_reason = getattr(risk_eval, "rejection_reason", "")
+        if not risk_approved and not risk_rejection_reason:
+            risk_rejection_reason = "Risk evaluation did not approve"
+
+        can_trade_fn = getattr(risk_mgr, "can_trade", None)
+        if risk_approved and not callable(can_trade_fn):
+            risk_approved = False
+            risk_rejection_reason = "RiskManager.can_trade unavailable"
+        if risk_approved:
+            can_t = can_trade_fn(session, symbol=symbol, direction=pattern_dir,
+                                 current_equity=equity_now)
+            if can_t is not True:
+                risk_approved = False
+                risk_rejection_reason = "RiskManager.can_trade did not approve"
+
+        daily_loss_fn = getattr(risk_mgr, "is_daily_loss_limit_reached", None)
+        if risk_approved and not callable(daily_loss_fn):
+            risk_approved = False
+            risk_rejection_reason = "Daily-loss circuit breaker unavailable"
+        if risk_approved:
+            limit_hit = daily_loss_fn(equity_now)
+            if limit_hit is not False:
+                risk_approved = False
+                risk_rejection_reason = "DAILY_LOSS_LIMIT_REACHED_OR_UNAVAILABLE"
     except Exception as _re_err:
-        logger.warning(f"[{symbol}] Risk eval error: {_re_err}")
-
-    # Risk manager can_trade check
-    if risk_approved and hasattr(risk_mgr, "can_trade") and callable(getattr(risk_mgr, "can_trade")):
-        try:
-            can_t = risk_mgr.can_trade(session, symbol=symbol, current_equity=account.get("equity", 10000.0))
-            if can_t is False:
-                risk_approved = False
-                risk_rejection_reason = "RiskManager.can_trade returned False"
-        except Exception:
-            pass
-
-    # Hard daily loss circuit breaker
-    if risk_approved and hasattr(risk_mgr, "is_daily_loss_limit_reached") and callable(getattr(risk_mgr, "is_daily_loss_limit_reached")):
-        try:
-            limit_hit = risk_mgr.is_daily_loss_limit_reached(account.get("equity", 10000.0))
-            if limit_hit is True:
-                risk_approved = False
-                risk_rejection_reason = "DAILY_LOSS_LIMIT_REACHED"
-        except Exception:
-            pass
-
-    # Spread safety check
-    max_spread = getattr(cfg, "MAX_SPREAD_POINTS", 35.0)
-    if risk_approved and spread > max_spread:
         risk_approved = False
-        risk_rejection_reason = f"SPREAD_TOO_HIGH ({spread:.1f} > {max_spread:.1f})"
+        risk_rejection_reason = f"RISK_CHECK_ERROR: {_re_err}"
+        logger.error(f"[{symbol}] Risk evaluation failed; blocking candidate: {_re_err}")
+
+    # Spread safety check: unknown/invalid spread is a block, not a free market.
+    max_spread = getattr(cfg, "MAX_SPREAD_POINTS", 35.0)
+    try:
+        spread_value = float(spread)
+        spread_ok = math.isfinite(spread_value) and 0 < spread_value <= float(max_spread)
+    except (TypeError, ValueError, OverflowError):
+        spread_ok = False
+        spread_value = float("nan")
+    if risk_approved and not spread_ok:
+        risk_approved = False
+        risk_rejection_reason = f"SPREAD_INVALID_OR_TOO_HIGH ({spread_value} > {max_spread})"
 
     if not risk_approved:
         thoughts.append(_build_thought("RISK_GATE", f"Risk blocked: {risk_rejection_reason}", False))
@@ -886,7 +988,7 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
             action="WAIT",
             direction=pattern_dir,  # Direction preserved for diagnostics! (Requirement 13)
             pattern_direction=pattern_dir,  # authoritative direction recorded even on block
-            confidence=int(pat_entry.confidence),
+            confidence=0,
             reason=f"RISK_BLOCKED | {risk_rejection_reason}",
             mode="RISK_BLOCKED",
             thought_log=thoughts,
@@ -963,18 +1065,20 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
         atr_estimate=atr_estimate,
         invalidation_level=sl_px,
         pattern_direction=pattern_dir,   # AUTHORITATIVE — set once, never overwritten (Requirement 2)
+        entry_price=entry_px,
+        signal_timestamp=pat_entry.candle_time,
     )
 
     # Attach canonical authorization
     decision = _attach_authorization(
         decision, symbol, candles_m5, spread, point, risk_mgr, lot,
-        source_path="PATH_PATTERN", signal_type=pat_entry.pattern_name.upper().replace(" ", "_")
+        source_path="PATH_PATTERN", signal_type=pat_entry.pattern_name.upper().replace(" ", "_"),
+        session=session,
+        current_equity=float(account.get("equity")) if isinstance(account, dict) and account.get("equity") is not None else 0.0,
     )
 
-    # Mark candle as TRADED only when TRADE decision is created (Requirement 8)
-    if candle_key is not None and decision.action == "TRADE":
-        _decide_impl._traded_candles[candle_key] = time.time()
-        _decide_impl._processed_candles[candle_key] = time.time()
+    # Candle is marked TRADED only after the broker confirms a full/partial fill.
+    # Creating a signal or attempting a blocked/rejected order is not a trade.
 
     _emit_decision_trace(symbol, "PATTERN_ENGINE", decision)
     return decision
@@ -1034,7 +1138,8 @@ def get_rl_agent_challenger():
 
 def decide(ticks=None, candles_m5=None, account: dict = None, risk_mgr=None, session: str = "LONDON",
            spread: float = 15.0, point: float = 0.01, symbol: str = "XAUUSD",
-           candles_m1=None, current_price=None, **kwargs) -> Decision:
+           candles_m1=None, current_price=None, candles_are_closed: bool = False,
+           **kwargs) -> Decision:
     """
     Bulletproof wrapper. Orchestrates the Aegis Quant X execution workflow
     when flags are enabled; falls back fully to v8.0-v9.0 trading loop when disabled.
@@ -1084,8 +1189,10 @@ def decide(ticks=None, candles_m5=None, account: dict = None, risk_mgr=None, ses
 
     # Run default decision engine implementation
     try:
-        decision = _decide_impl(ticks, candles_m5, account, risk_mgr,
-                                session, spread, point, symbol, candles_m1)
+        decision = _decide_impl(
+            ticks, candles_m5, account, risk_mgr, session, spread, point,
+            symbol, candles_m1, candles_are_closed=candles_are_closed
+        )
     except Exception as e:
         logger.error(
             f"[{symbol}] BRAIN CRASH — safe WAIT returned. Error: {e}",
@@ -1404,13 +1511,13 @@ def decide(ticks=None, candles_m5=None, account: dict = None, risk_mgr=None, ses
     try:
         closed_candle_time = "UNKNOWN"
         if candles_m5 is not None and len(candles_m5) > 0:
-            c_target = candles_m5[-2] if len(candles_m5) >= 2 else candles_m5[-1]
+            c_target = candles_m5[-1]
             if isinstance(c_target, dict):
                 closed_candle_time = str(c_target.get("time", "UNKNOWN"))
             elif hasattr(c_target, "time"):
                 closed_candle_time = str(c_target.time)
             elif hasattr(candles_m5, "iloc"):
-                c_idx = -2 if len(candles_m5) >= 2 else -1
+                c_idx = -1
                 closed_candle_time = str(candles_m5.iloc[c_idx]["time"]) if "time" in candles_m5.columns else str(c_idx)
 
         has_pattern = bool(decision.pattern and decision.pattern not in ("NONE", "CONFLICTING_PATTERNS"))
@@ -1445,6 +1552,10 @@ def decide(ticks=None, candles_m5=None, account: dict = None, risk_mgr=None, ses
         )
     except Exception as _log_ex:
         logger.debug(f"Closed candle log formatting error: {_log_ex}")
+
+    # Invariant: WAIT/BLOCK decisions are never presented with trade confidence.
+    if getattr(decision, "action", "WAIT") != "TRADE":
+        decision.confidence = 0
 
     try:
         log_decision(decision)

@@ -43,6 +43,7 @@ class RiskManager:
 
         # Manual overrides
         self.stop_today          : bool  = False
+        self.daily_loss_lock_active: bool = False
         self.manual_pause        : bool  = False
 
         # Open trade times {ticket: open_time}
@@ -95,45 +96,78 @@ class RiskManager:
         self.consecutive_losses = 0
         self.session_trades     = {k: 0 for k in self.session_trades}
         self.today_date         = today
-        self.stop_today         = False
-        self.is_paused          = False
-        self.manual_pause       = False
+        self.stop_today          = False
+        self.daily_loss_lock_active = False
+        self.is_paused           = False
+        self.manual_pause        = False
         logger.info("Daily state reset ? equity=%.2f date=%s", equity, today)
 
     def check_daily_reset(self):
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         if today != self.today_date:
-            acct = self.gateway.get_account_info()
-            eq   = acct["equity"] if acct else self.start_equity
+            try:
+                acct = self.gateway.get_account_info() if self.gateway else None
+                eq = float(acct.get("equity")) if acct else 0.0
+            except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+                logger.critical(
+                    "[RISK GATE] Daily reset deferred; account equity unavailable: %s", exc
+                )
+                return False
+
+            if not math.isfinite(eq) or eq <= 0:
+                logger.critical(
+                    "[RISK GATE] Daily reset deferred; valid account equity is required."
+                )
+                return False
+
             self.init_daily(eq)
             self._alert(f"New trading day started. Equity: ${eq:.2f}")
+        return True
 
     # ── LAYER 1: Daily Drawdown Kill Switch ───────────────────
 
-    DAILY_MAX_LOSS_USD: float = 500.0  # Hard dollar loss limit per trading day
+    DAILY_MAX_LOSS_USD: float = float(getattr(cfg, 'DAILY_LOSS_LIMIT_USD', 25.0))
 
     def is_daily_loss_limit_reached(self, current_equity: Optional[float] = None) -> bool:
-        """Checks if daily loss circuit breaker has triggered."""
-        if self.stop_today:
+        """Fail closed when the daily risk baseline or current equity is unavailable."""
+        if self.stop_today or self.daily_loss_lock_active:
             return True
-        if self.start_equity <= 0:
-            return False
-        
+        if not math.isfinite(self.start_equity) or self.start_equity <= 0:
+            logger.critical("[RISK GATE] Missing/invalid daily starting equity; blocking entries")
+            return True
+
         eq = current_equity
-        if eq is None and self.gateway:
-            acct = self.gateway.get_account_info()
-            if acct:
-                eq = acct.get("equity", self.start_equity)
-        
-        if eq is not None:
-            loss_usd = self.start_equity - eq
-            if loss_usd >= self.DAILY_MAX_LOSS_USD:
-                self.stop_today = True
-                self._alert(
-                    f"🚨 [CIRCUIT BREAKER] Daily loss limit reached: -${loss_usd:.2f} >= ${self.DAILY_MAX_LOSS_USD:.2f}. "
-                    f"Trading halted for remainder of the day."
-                )
+        if eq is None:
+            try:
+                acct = self.gateway.get_account_info() if self.gateway else None
+            except Exception as exc:
+                logger.critical("[RISK GATE] Account lookup failed; blocking entries: %s", exc)
                 return True
+            if not acct:
+                logger.critical("[RISK GATE] Account equity unavailable; blocking entries")
+                return True
+            eq = acct.get("equity")
+
+        try:
+            eq = float(eq)
+        except (TypeError, ValueError):
+            logger.critical("[RISK GATE] Account equity is not numeric; blocking entries")
+            return True
+        if not math.isfinite(eq) or eq <= 0:
+            logger.critical("[RISK GATE] Account equity is invalid; blocking entries")
+            return True
+
+        loss_usd = self.start_equity - eq
+        if loss_usd >= self.DAILY_MAX_LOSS_USD:
+            self.stop_today = True
+            self.daily_loss_lock_active = True
+            if not self._create_lockfile():
+                logger.critical("[RISK GATE] Could not persist daily-loss lock; entries remain blocked in memory")
+            self._alert(
+                f"🚨 [CIRCUIT BREAKER] Daily loss limit reached: -${loss_usd:.2f} >= ${self.DAILY_MAX_LOSS_USD:.2f}. "
+                f"Trading halted for remainder of the day."
+            )
+            return True
         return False
 
     def check_daily_loss(self, current_equity: float) -> bool:
@@ -151,16 +185,29 @@ class RiskManager:
 
     # ── LAYER 3: Lockfile ──────────────────────────────────────
 
-    def _create_lockfile(self):
-        data = {"locked_at": time.time(), "reason": "kill_switch"}
+    def _create_lockfile(self, reason: str = "daily_loss_limit") -> bool:
+        data = {"locked_at": time.time(), "reason": reason}
+        temp_path = LOCKFILE + ".tmp"
         try:
             os.makedirs(os.path.dirname(LOCKFILE), exist_ok=True)
-            with open(LOCKFILE, "w") as f:
+            with open(temp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, LOCKFILE)
+            return True
         except Exception as exc:
-            logger.error("Failed to create lockfile: %s", exc)
+            logger.critical("Failed to persist %s lockfile: %s", reason, exc)
+            try:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+            except OSError:
+                pass
+            return False
 
     def is_locked(self) -> bool:
+        if self.daily_loss_lock_active:
+            return True
         if not os.path.exists(LOCKFILE):
             return False
         try:
@@ -171,60 +218,79 @@ class RiskManager:
                 self._alert("Lockfile expired — auto-unlocked")
                 return False
             return True
-        except Exception:
-            return False
+        except Exception as exc:
+            logger.critical("Risk lockfile unreadable; failing closed: %s", exc)
+            return True
 
     def force_unlock(self):
-        if os.path.exists(LOCKFILE):
-            os.remove(LOCKFILE)
-            self._alert("Lockfile manually removed")
+        # Retained as a compatibility shim; risk locks cannot be cleared at runtime.
+        logger.critical("[RISK GATE] force_unlock is disabled; daily risk locks require normal expiry/reset")
+        return False
+
+    def manual_stop_today(self) -> bool:
+        """Persist a manual stop so a process restart cannot silently resume trading."""
+        self.stop_today = True
+        if not self._create_lockfile(reason="manual_stop"):
+            self._alert(
+                "MANUAL STOP ACTIVE IN MEMORY, BUT PERSISTENCE FAILED. "
+                "Do not restart Aegis until the lockfile issue is resolved."
+            )
+            return False
+        self._alert("MANUAL STOP PERSISTED — trading remains blocked until the risk lock expires")
+        return True
 
     def manual_resume(self):
+        # /resume may clear a temporary pause, but never a persisted risk lock.
+        if self.daily_loss_lock_active or self.is_locked():
+            self.stop_today = True
+            self._alert("RESUME BLOCKED — a persisted risk lock is active and cannot be overridden")
+            return False
+
         self.is_paused          = False
         self.manual_pause       = False
         self.stop_today         = False
         self.consecutive_losses = 0
-        self.force_unlock()
-        self._alert("SYSTEM RESUMED — all stops cleared")
+        self.pause_until        = 0.0
+        self._alert("SYSTEM RESUMED — pause cleared; daily risk locks remain enforced")
+        return True
 
     # ── LAYER 4: Consecutive Loss Pause ───────────────────────
 
-    def on_trade_close(self, pnl_points: float):
-        self.recent_pnls.append(pnl_points)
-        if pnl_points >= 0:
+    def on_trade_close(self, pnl_usd: float):
+        """Update risk outcomes from realized net P&L in account currency (USD).
+
+        The same net-USD series feeds CVaR, whose configured limit is also USD.
+        Price points are useful diagnostics but are not a valid substitute for
+        commission- and swap-adjusted realized P&L.
+        """
+        try:
+            pnl_usd = float(pnl_usd)
+        except (TypeError, ValueError, OverflowError):
+            logger.error("[RISK] Invalid net P&L; skipping outcome accounting.")
+            return
+        if not math.isfinite(pnl_usd):
+            logger.error("[RISK] Non-finite net P&L; skipping outcome accounting.")
+            return
+
+        self.recent_pnls.append(pnl_usd)
+        if pnl_usd > 0:
             self.consecutive_losses = 0
             self.today_wins        += 1
-        else:
+        elif pnl_usd < 0:
             self.consecutive_losses += 1
             self.today_losses       += 1
             self.last_loss_time     = time.time()  # Track loss time for cooldown
             if self.consecutive_losses >= cfg.MAX_CONSECUTIVE_LOSSES:
-                is_demo = True
-                if self.gateway and hasattr(self.gateway, "get_account_info"):
-                    acct = self.gateway.get_account_info()
-                    if acct and (str(acct.get("trade_mode", "")).upper() in ("REAL", "LIVE")):
-                        is_demo = False
-
-                from config.quant_x_config import QX
-                unrestricted_demo = (QX.get("demo_unrestricted_mode", False) and is_demo) or getattr(cfg, "FORCE_NEVER_PAUSE", False) or getattr(cfg, "MAXIMUM_TRADING_MODE", False)
-
-                if unrestricted_demo:
-                    logger.warning(
-                        "[TESTING MODE] %d consecutive losses — auto-pause BYPASSED for continuous testing data collection.",
-                        self.consecutive_losses
-                    )
-                    self._alert(
-                        f"ℹ️ <b>[TESTING MODE]</b> {self.consecutive_losses} consecutive losses.\n"
-                        f"Auto-pause PERMANENTLY BYPASSED for testing mode. Bot remains 100% active."
-                    )
-                else:
-                    self.is_paused = True
-                    self.pause_until = time.time() + cfg.COOLDOWN_AFTER_CONSEC_LOSSES
-                    self._alert(
-                        f"⏸ PAUSE — {self.consecutive_losses} consecutive losses.\n"
-                        f"Cooling down for {cfg.COOLDOWN_AFTER_CONSEC_LOSSES}s.\n"
-                        f"Send /resume to override."
-                    )
+                self.is_paused = True
+                self.pause_until = time.time() + cfg.COOLDOWN_AFTER_CONSEC_LOSSES
+                self._alert(
+                    f"⏸ PAUSE — {self.consecutive_losses} consecutive losses.\n"
+                    f"Cooling down for {cfg.COOLDOWN_AFTER_CONSEC_LOSSES}s.\n"
+                    f"Send /resume to override."
+                )
+        else:
+            # Net breakeven is neutral: preserve both streak counters.
+            logger.info("Breakeven close recorded; win/loss counters unchanged.")
 
     def check_auto_resume(self):
         if self.stop_today or self.manual_pause:
@@ -366,17 +432,27 @@ class RiskManager:
             pass
         return 0.0
 
-    def can_trade(self, session: str = "LONDON", symbol: str = "", direction: str = "", 
+    def can_trade(self, session: str = "LONDON", symbol: str = "", direction: str = "",
                   current_equity: float = 0.0, session_refresh_active: bool = False) -> bool:
-        if getattr(cfg, "FORCE_NEVER_PAUSE", False) or getattr(cfg, "MAXIMUM_TRADING_MODE", False):
-            self.is_paused = False
-            self.manual_pause = False
-            self.stop_today = False
-            self.consecutive_losses = 0
-            return True
-
         self.check_auto_resume()  # Check if we should auto-resume from pause
-        if self.is_locked() or self.stop_today or self.manual_pause:
+        if self.is_locked() or self.stop_today or self.manual_pause or self.is_paused:
+            return False
+
+        try:
+            current_equity = float(current_equity)
+        except (TypeError, ValueError):
+            logger.critical("[RISK GATE] Current equity is unavailable; blocking entries")
+            return False
+        if (not math.isfinite(current_equity) or current_equity <= 0
+                or not math.isfinite(self.start_equity) or self.start_equity <= 0):
+            logger.critical("[RISK GATE] Valid current equity and daily baseline are required; blocking entries")
+            return False
+
+        # Enforce hard daily-loss, daily-trade, and session-trade limits here,
+        # not only in upstream callers.
+        if self.is_daily_loss_limit_reached(current_equity):
+            return False
+        if not self.daily_trades_ok() or not self.session_trades_ok(session):
             return False
         
         # Enforce 45-minute session refresh block

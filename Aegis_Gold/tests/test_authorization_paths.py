@@ -103,6 +103,9 @@ def make_candidate(**overrides):
         sl_points=160, tp_points=256, lot=0.01, confidence=0.70,
         timestamp=now_iso(), data_timestamp=now_iso(),
         causal_valid=True, risk_valid=True,
+        edge_evidence_id="TEST_ONLY_OOS_EVIDENCE",
+        cost_model_id="TEST_ONLY_BROKER_COST_MODEL",
+        risk_usd=16.00,
         final_score=0.0, wait_reason="", trade_class="",
     )
     base.update(overrides)
@@ -110,17 +113,20 @@ def make_candidate(**overrides):
 
 
 class AllowRiskManager:
-    def can_trade(self):
-        return True
+    def can_trade(self, session="LONDON", symbol="", direction="", current_equity=0.0):
+        return current_equity > 0
+
+    def is_daily_loss_limit_reached(self, current_equity):
+        return False
 
 
-class BlockRiskManager:
-    def can_trade(self):
+class BlockRiskManager(AllowRiskManager):
+    def can_trade(self, session="LONDON", symbol="", direction="", current_equity=0.0):
         return False
 
 
 class DailyLossRiskManager(AllowRiskManager):
-    def daily_loss_limit_hit(self):
+    def is_daily_loss_limit_reached(self, current_equity):
         return True
 
 
@@ -254,8 +260,8 @@ class TestCandidateRankingEngine(unittest.TestCase):
 # 3. AuthorizationBuilder gates — every WAIT_* reason code
 # ===========================================================================
 
-AUTH_KW = dict(risk_mgr=None, spread_pts=20.0, point=0.01,
-               anti_duplicate_engine=None)
+AUTH_KW = dict(risk_mgr=AllowRiskManager(), spread_pts=20.0, point=0.01,
+               anti_duplicate_engine=None, session="LONDON", current_equity=10000.0)
 
 
 def _auth(candidate, decision_timestamp=None, **kw):
@@ -263,7 +269,8 @@ def _auth(candidate, decision_timestamp=None, **kw):
     args.update(kw)
     return build_trade_authorization(
         candidate, args["risk_mgr"], args["spread_pts"], args["point"],
-        decision_timestamp or now_iso(), args["anti_duplicate_engine"])
+        decision_timestamp or now_iso(), args["anti_duplicate_engine"],
+        session=args["session"], current_equity=args["current_equity"])
 
 
 class TestAuthorizationBuilderGates(unittest.TestCase):
@@ -323,6 +330,15 @@ class TestAuthorizationBuilderGates(unittest.TestCase):
         for ev in (-0.50, 0.0):
             self._expect_block(ab.WAIT_NEGATIVE_EV, expected_value=ev)
 
+    def test_missing_edge_evidence_blocks(self):
+        self._expect_block(ab.WAIT_NO_EDGE_EVIDENCE, edge_evidence_id="")
+
+    def test_missing_cost_model_blocks(self):
+        self._expect_block(ab.WAIT_COST_MODEL_UNAVAILABLE, cost_model_id="")
+
+    def test_missing_measured_risk_blocks(self):
+        self._expect_block(ab.WAIT_NEGATIVE_EV, risk_usd=0.0)
+
     def test_rr_thresholds_by_trade_class(self):
         # small-pattern class: >= 1.25 (strict below)
         self._expect_block(ab.WAIT_RR_TOO_LOW, risk_reward=1.00)
@@ -334,12 +350,12 @@ class TestAuthorizationBuilderGates(unittest.TestCase):
         cmac = make_candidate(signal_type="MACRO_CONTINUATION", risk_reward=1.50)
         self.assertTrue(_auth(cmac).authorized)          # boundary inclusive
 
-    def test_spread_cost_cap_vs_expected_value(self):
-        # cost = s * p * lot * 100 ; cap = 0.5 * max(EV, 1.0) = 1.0 USD here
-        c = make_candidate(expected_value=2.00)
+    def test_spread_cost_cap_uses_broker_aware_cost_model_value(self):
+        # cap = 0.5 * max(net EV, 1.0) = 1.0 USD here
+        c = make_candidate(expected_value=2.00, spread_cost=1.10)
         self.assertIsNone(_auth(c, spread_pts=110.0))
         self.assertEqual(c.wait_reason, ab.WAIT_SPREAD_TOO_HIGH)
-        ok = make_candidate(expected_value=2.00)         # exactly at cap passes
+        ok = make_candidate(expected_value=2.00, spread_cost=1.00)
         self.assertTrue(_auth(ok, spread_pts=100.0).authorized)
 
     def test_sl_floors_per_symbol(self):
@@ -349,13 +365,26 @@ class TestAuthorizationBuilderGates(unittest.TestCase):
         self.assertTrue(_auth(make_candidate(symbol="EURUSD",
                                              sl_points=40)).authorized)
 
-    def test_lot_bounds_enforced(self):
-        # spread_pts=0 disables the earlier spread gate (lot multiplies into it)
-        for bad in (0.0, 11.0, -0.05):
+    def test_lot_bounds_enforced_by_configured_symbol_cap(self):
+        for bad in (0.0, 0.005, 0.02, 11.0, -0.05):
             c = make_candidate(lot=bad)
-            self.assertIsNone(_auth(c, spread_pts=0.0))
+            self.assertIsNone(_auth(c, spread_pts=20.0))
             self.assertEqual(c.wait_reason, ab.WAIT_LOT_INVALID)
-        self.assertTrue(_auth(make_candidate(lot=10.0), spread_pts=0.0).authorized)
+        self.assertTrue(_auth(make_candidate(lot=0.01), spread_pts=20.0).authorized)
+
+    def test_missing_risk_manager_or_account_equity_blocks(self):
+        c = make_candidate()
+        self.assertIsNone(_auth(c, risk_mgr=None))
+        self.assertEqual(c.wait_reason, ab.WAIT_RISK_LIMIT)
+        c2 = make_candidate()
+        self.assertIsNone(_auth(c2, current_equity=0.0))
+        self.assertEqual(c2.wait_reason, ab.WAIT_RISK_LIMIT)
+
+    def test_missing_or_invalid_spread_blocks(self):
+        for bad in (0.0, -1.0, float("nan"), float("inf")):
+            c = make_candidate()
+            self.assertIsNone(_auth(c, spread_pts=bad))
+            self.assertIn(c.wait_reason, (ab.WAIT_SPREAD_TOO_HIGH, ab.WAIT_RISK_LIMIT))
 
     def test_macro_contradiction_blocks_and_neutral_passes(self):
         for bias, d in (("STRONG_BEARISH", "BUY"), ("BEARISH", "BUY"),
@@ -544,8 +573,11 @@ class TestGPTBrainSafety(unittest.TestCase):
 if BRAIN_OK:
 
     class ExplodingRiskManager:
-        def can_trade(self):
+        def can_trade(self, **kwargs):
             raise RuntimeError("boom")
+
+        def is_daily_loss_limit_reached(self, current_equity):
+            return False
 
     class TestAttachAuthorizationIntegration(unittest.TestCase):
 
@@ -553,16 +585,23 @@ if BRAIN_OK:
             d = Decision(action="TRADE", direction="BUY", lot=0.01,
                          tp_points=300, sl_points=180, confidence=70,
                          rr_ratio=0.0, structure_score=70, entry_score=60,
-                         consensus_score=0.6)
+                         consensus_score=0.6, entry_price=2360.0,
+                         signal_timestamp=datetime.now(timezone.utc).timestamp() - 300,
+                         expected_value_usd=2.00,
+                         edge_evidence_id="TEST_ONLY_OOS_EVIDENCE",
+                         spread_cost_usd=0.35,
+                         cost_model_id="TEST_ONLY_BROKER_COST_MODEL",
+                         risk_usd=1.80)
             for k, v in overrides.items():
                 setattr(d, k, v)
             return d
 
         def _attach(self, decision=None, **kw):
             args = dict(symbol="XAUUSD", candles_m5=make_flat_candles(),
-                        spread=20.0, point=0.01, risk_mgr=None, lot=0.01,
+                        spread=20.0, point=0.01, risk_mgr=AllowRiskManager(), lot=0.01,
                         macro_bias="BULLISH", source_path="PATH_2",
-                        signal_type="SMALL_BREAKOUT")
+                        signal_type="SMALL_BREAKOUT", session="LONDON",
+                        current_equity=10000.0)
             args.update(kw)
             return _attach_authorization(decision or self._trade_decision(),
                                          **args)
@@ -570,6 +609,13 @@ if BRAIN_OK:
         def test_non_trade_decisions_pass_through_untouched(self):
             wait_dec = Decision(action="WAIT", reason="no setup")
             self.assertIs(self._attach(wait_dec), wait_dec)
+
+        def test_missing_oos_evidence_downgrades_to_wait(self):
+            dec = self._trade_decision(edge_evidence_id="")
+            out = self._attach(dec)
+            self.assertEqual(out.action, "WAIT")
+            self.assertEqual(out.confidence, 0)
+            self.assertIn(ab.WAIT_NO_EDGE_EVIDENCE, out.reason)
 
         def test_trade_receives_canonical_authorization(self):
             dec = self._trade_decision()
@@ -599,8 +645,11 @@ if BRAIN_OK:
             self.assertIn(ab.WAIT_MACRO_CONTRADICTION, out.reason)
 
         def test_wide_spread_downgrades_to_wait(self):
-            # ev=1.75 -> cap 0.875 USD ; cost @spread=100 -> 1.00 exceeds cap
-            out = self._attach(spread=100.0)
+            # Test fixture supplies the broker-aware round-trip cost; it must exceed the EV cap.
+            out = self._attach(
+                decision=self._trade_decision(spread_cost_usd=1.10),
+                spread=100.0,
+            )
             self.assertEqual(out.action, "WAIT")
             self.assertIn(ab.WAIT_SPREAD_TOO_HIGH, out.reason)
 
@@ -612,10 +661,11 @@ if BRAIN_OK:
             self.assertEqual(out2.action, "WAIT")
             self.assertIn(ab.WAIT_DUPLICATE_SIGNAL, out2.reason)
 
-        def test_risk_manager_exception_is_fail_safe_not_fatal(self):
+        def test_risk_manager_exception_fails_closed(self):
             out = self._attach(risk_mgr=ExplodingRiskManager())
-            self.assertEqual(out.action, "TRADE")        # gate swallowed error
-            self.assertTrue(out.trade_authorization.authorized)
+            self.assertEqual(out.action, "WAIT")
+            self.assertIn(ab.WAIT_RISK_LIMIT, out.reason)
+            self.assertFalse(getattr(out, "trade_authorization", None))
 
 
 if __name__ == "__main__":
