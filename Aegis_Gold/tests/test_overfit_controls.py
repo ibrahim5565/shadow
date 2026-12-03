@@ -57,6 +57,7 @@ def test_xgboost_journal_loader_uses_net_usd_and_chronological_order(tmp_path, m
 
 
 def test_calibration_refuses_to_generate_synthetic_observations(tmp_path, monkeypatch):
+    pytest.importorskip("sklearn")
     from brain import train_calibration
 
     monkeypatch.setattr(train_calibration, "ATTRIBUTION_DB", tmp_path / "missing.db")
