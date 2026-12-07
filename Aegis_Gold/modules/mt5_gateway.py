@@ -625,13 +625,20 @@ class MT5Gateway:
         logger.info("[OK] [SL SAFETY VERIFICATION PASSED] Mandatory broker-side SL floor active for all symbols.")
         return True
 
-    def news_calendar_allows_entry(self, symbol: str, candle_time=None) -> bool:
-        """Shared fail-closed news check used before authorization and final MT5 dispatch."""
+    def _get_news_gate(self):
         gate = getattr(self, "_news_gate", None)
         if gate is None:
             gate = NewsCalendarGate()
             self._news_gate = gate
-        return gate.allows_entry(symbol, candle_time)
+        return gate
+
+    def news_calendar_allows_entry(self, symbol: str, candle_time=None) -> bool:
+        """Shared fail-closed news check used before authorization and final MT5 dispatch."""
+        return self._get_news_gate().allows_entry(symbol, candle_time)
+
+    def enforce_news_gate(self, decision, symbol: str, candle_time=None) -> bool:
+        """Convert unavailable-news candidates to WAIT using the shared gate."""
+        return self._get_news_gate().apply_to_decision(decision, symbol, candle_time)
 
     def execute_order(self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int, session: str = "LONDON", candle_time=None):
         """Execute market order for a specific symbol with mandatory hard SL enforcement."""
