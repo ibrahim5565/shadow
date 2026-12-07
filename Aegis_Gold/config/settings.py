@@ -248,6 +248,10 @@ ADX_PERIOD       = 14
 RSI_PERIOD       = 14
 ATR_PERIOD       = 14
 
+# ── POSITION MANAGEMENT FEATURES ──────────────────────────────
+BREAKEVEN_ENABLED = False  # Disabled pending historical validation and dedicated tests.
+TRAILING_STOP_ENABLED = False  # Disabled pending historical validation and dedicated tests.
+
 # ── EXECUTION (OPTIMIZED - NO TP/SL ON ORDERS) ─────────────────────────────────────────────
 LOOP_DELAY_SEC        = 1.0   # Increased from 0.3s to reduce CPU load
 SCAN_INTERVAL        = 5      # Increased from 2s to 5s for CPU stability
@@ -270,6 +274,10 @@ PATTERN_MAX_LOSS_USD    = 5.00   # Maximum $5 loss allowed per trade
 
 # ── SPREAD LIMITS (RELAXED - trade through volatility) ────
 SPREAD_LIMITS = {"ASIAN": 40, "LONDON": 40, "NY": 40, "OVERLAP": 40}  # RELAXED: Allow trades up to 40pt spread
+
+# ── NEWS GATE ─────────────────────────────────────────────────
+# No verified calendar provider is wired into the active signal path.
+NEWS_CALENDAR_DATA_AVAILABLE = False  # Fail closed until live calendar data is integrated.
 
 # ── SESSION HOURS (UTC) ───────────────────────────────────────
 ASIAN_START  = 0

@@ -112,3 +112,93 @@ def test_calibration_journal_is_sorted_by_utc_timestamp(tmp_path, monkeypatch):
     assert confidences[-1] == 89.0
     assert outcomes[0] == 0
     assert outcomes[-1] == 1
+
+
+
+def test_risk_eval_blocks_when_daily_trade_limit_reached(monkeypatch):
+    from brain import risk_eval
+
+    class Risk:
+        def is_daily_loss_limit_reached(self, equity):
+            return False
+        def daily_trades_ok(self):
+            return False
+
+    monkeypatch.setattr(risk_eval.cfg, "SPREAD_LIMITS", {"LONDON": 40})
+    result = risk_eval.evaluate_risk({"equity": 1000.0}, None, None, Risk(), "LONDON", 10)
+    assert not result.approved
+    assert "Daily trade limit" in result.rejection_reason
+
+
+def test_risk_eval_fails_closed_without_risk_manager():
+    from brain.risk_eval import evaluate_risk
+
+    result = evaluate_risk({"equity": 1000.0}, None, None, None, "LONDON", 10)
+    assert not result.approved
+    assert "Risk manager unavailable" in result.rejection_reason
+
+
+
+def test_pattern_news_gate_defaults_to_unavailable():
+    from config import settings
+
+    assert settings.NEWS_CALENDAR_DATA_AVAILABLE is False
+
+
+
+def test_opposite_direction_bypass_is_absent_from_main_loop():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "core" / "main.py").read_text(encoding="utf-8")
+    assert "opposite_dir_exception" not in source
+    assert "OPPOSITE DIRECTION EXCEPTION" not in source
+
+
+
+def test_breakeven_and_trailing_are_explicitly_disabled():
+    from config import settings
+    from modules.risk_manager import RiskManager
+
+    assert settings.BREAKEVEN_ENABLED is False
+    assert settings.TRAILING_STOP_ENABLED is False
+    # Methods must be callable and report no modification when disabled.
+    manager = RiskManager.__new__(RiskManager)
+    assert manager.check_breakeven(object()) is False
+    assert manager.check_trailing_stop(object()) is False
+
+
+
+def test_authorization_fails_closed_when_edge_and_cost_ids_missing():
+    from brain.brain import Decision, _attach_authorization
+
+    candidate = Decision(
+        action="TRADE", direction="BUY", lot=0.01,
+        edge_evidence_id="", cost_model_id="",
+        expected_value_usd=None, spread_cost_usd=None,
+    )
+    result = _attach_authorization(
+        candidate, "XAUUSD", [], 10.0, 0.01, None, 0.01,
+        session="LONDON", current_equity=1000.0,
+    )
+    assert result.action == "WAIT"
+    assert result.confidence == 0
+    assert "AUTHORIZATION_FAILED" in result.reason
+
+
+
+def test_journal_mt5_reconciliation_includes_commission_swap_and_fee(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    script = Path(__file__).resolve().parents[1] / "scripts" / "reconcile_journal_mt5.py"
+    spec = importlib.util.spec_from_file_location("reconcile_journal_mt5", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    journal = tmp_path / "journal.csv"
+    journal.write_text("trade_id,pnl_usd\n123,8.5\n", encoding="utf-8")
+    deals = tmp_path / "deals.csv"
+    deals.write_text(
+        "position_id,profit,commission,swap,fee\n123,10,-1,-0.5,0\n",
+        encoding="utf-8",
+    )
+    assert module.reconcile(journal, deals, module.Decimal("0.01")) == 0

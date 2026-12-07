@@ -319,25 +319,25 @@ class RiskManager:
 
     def check_breakeven(self, position, pattern_tier: str = "scalp"):
         """
-        LAYER 6: DISABLED - HFT PER-TICK MODIFICATION REMOVED
-        
-        STEP 5 FIX: Breakeven and SL modifications are removed.
-        Entries now use COMPLETED candles only with initial SL/TP set at entry.
-        No per-tick SL/TP modifications allowed.
+        Breakeven remains disabled until separately validated.
         """
-        return
+        if not cfg.BREAKEVEN_ENABLED:
+            logger.info("[POSITION_MANAGEMENT] Breakeven disabled by config; no modification made")
+            return False
+        logger.error("[POSITION_MANAGEMENT] Breakeven requested but implementation is not enabled; refusing modification")
+        return False
 
     # ── LAYER 7: Trailing Stop ────────────────────────────────
 
     def check_trailing_stop(self, position, pattern_tier: str = "scalp"):
         """
-        LAYER 7: DISABLED - HFT PER-TICK MODIFICATION REMOVED
-        
-        STEP 5 FIX: Trailing stop modifications are removed.
-        Entries now use COMPLETED candles only with initial SL/TP set at entry.
-        No per-tick SL/TP modifications allowed.
+        Trailing stop remains disabled until separately validated.
         """
-        return
+        if not cfg.TRAILING_STOP_ENABLED:
+            logger.info("[POSITION_MANAGEMENT] Trailing stop disabled by config; no modification made")
+            return False
+        logger.error("[POSITION_MANAGEMENT] Trailing stop requested but implementation is not enabled; refusing modification")
+        return False
 
 
     # ── LAYER 8: Time Stop ────────────────────────────────────
