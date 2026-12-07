@@ -135,8 +135,8 @@ class MT5Gateway:
         if self._tg_send:
             try:
                 self._tg_send(msg)
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
     def _track_error(self, tag: str, msg: str):
         self._error_counts[tag] = self._error_counts.get(tag, 0) + 1
@@ -309,8 +309,8 @@ class MT5Gateway:
     def reconnect(self) -> bool:
         try:
             mt5.shutdown()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
         time.sleep(2)
         ok = self.initialize()
         if ok:
@@ -320,10 +320,8 @@ class MT5Gateway:
     def shutdown(self):
         try:
             mt5.shutdown()
-        except Exception:
-            pass
-
-    # ── market data ────────────────────────────────────────────
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
     def get_ticks(self, symbol: str, count: int = 200):
         """Fetch latest ticks for a specific symbol."""
@@ -456,8 +454,8 @@ class MT5Gateway:
                     self.symbols_data[symbol]["min_lot"]  = min_lot
                     self.symbols_data[symbol]["max_lot"]  = max_lot
                     self.symbols_data[symbol]["lot_step"] = lot_step
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
         if not min_lot or min_lot <= 0:
             min_lot = 0.01
