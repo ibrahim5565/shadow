@@ -6,6 +6,8 @@ Integration requirements before use:
 - Supply the timestamp/identity of the closed M5 candle that generated the signal.
 - Configure max_spread_to_sl_ratio from validated broker-cost research. None fails closed.
 - Call reserve_entry immediately before order dispatch; clear/rebuild reservations on restart.
+- Keep the symbol reservation until broker confirms the position has closed; release it
+  after a confirmed rejected entry or confirmed position close.
 
 This module does not submit, modify, or close orders.
 """
@@ -50,6 +52,7 @@ class EntrySafetyGuard:
             raise ValueError("max_spread_to_sl_ratio must be finite and positive")
         self.config = config
         self._reserved_candles: set[tuple[str, Hashable]] = set()
+        self._reserved_symbols: set[str] = set()
         self._lock = Lock()
 
     def reserve_entry(
@@ -102,10 +105,25 @@ class EntrySafetyGuard:
         with self._lock:
             if key in self._reserved_candles:
                 return EntryGateResult(False, "ORDER_ALREADY_RESERVED_FOR_SYMBOL_CANDLE")
+            if symbol in self._reserved_symbols:
+                return EntryGateResult(False, "POSITION_ALREADY_OPEN_OR_ENTRY_PENDING")
             self._reserved_candles.add(key)
+            self._reserved_symbols.add(symbol)
         return EntryGateResult(True, "ENTRY_RESERVED")
 
+    def release_symbol_after_close(self, symbol: str) -> None:
+        """Release the per-symbol reservation only after broker confirms the position closed."""
+        with self._lock:
+            self._reserved_symbols.discard(symbol)
+
+    def release_failed_entry(self, symbol: str, candle_id: Hashable) -> None:
+        """Release both reservations only after broker confirms the entry was rejected."""
+        with self._lock:
+            self._reserved_symbols.discard(symbol)
+            self._reserved_candles.discard((symbol, candle_id))
+
     def clear_reservations(self) -> None:
-        """Clear in-memory candle reservations after a controlled restart/reconciliation."""
+        """Clear in-memory reservations only after broker reconciliation on restart."""
         with self._lock:
             self._reserved_candles.clear()
+            self._reserved_symbols.clear()
