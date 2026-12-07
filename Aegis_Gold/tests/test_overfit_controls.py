@@ -165,3 +165,21 @@ def test_breakeven_and_trailing_are_explicitly_disabled():
     manager = RiskManager.__new__(RiskManager)
     assert manager.check_breakeven(object()) is False
     assert manager.check_trailing_stop(object()) is False
+
+
+
+def test_authorization_fails_closed_when_edge_and_cost_ids_missing():
+    from brain.brain import Decision, _attach_authorization
+
+    candidate = Decision(
+        action="TRADE", direction="BUY", lot=0.01,
+        edge_evidence_id="", cost_model_id="",
+        expected_value_usd=None, spread_cost_usd=None,
+    )
+    result = _attach_authorization(
+        candidate, "XAUUSD", [], 10.0, 0.01, None, 0.01,
+        session="LONDON", current_equity=1000.0,
+    )
+    assert result.action == "WAIT"
+    assert result.confidence == 0
+    assert "AUTHORIZATION_FAILED" in result.reason
