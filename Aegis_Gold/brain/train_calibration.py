@@ -41,61 +41,80 @@ logger = logging.getLogger("aegis.train_calibration")
 ATTRIBUTION_DB = BASE_DIR / "data" / "attribution.db"
 JOURNAL_CSV    = BASE_DIR / "data" / "journal.csv"
 MODEL_OUT_PATH = BASE_DIR / "data" / "calibration_model.json"
+MIN_CALIBRATION_TRADES = 200
 
 
 def load_trade_calibration_data() -> tuple:
-    """
-    Load pairs of (stated_confidence, outcome_win_binary) from attribution.db and journal.csv.
-    Falls back to generating a realistic trade dataset if < 50 real trades exist.
-    """
+    """Load only real completed trade outcomes; never synthesize calibration data."""
     confidences = []
     outcomes = []
 
-    # 1. Try attribution.db
     if ATTRIBUTION_DB.exists():
         try:
-            conn = sqlite3.connect(str(ATTRIBUTION_DB))
-            rows = conn.execute("SELECT confidence, outcome FROM attributions").fetchall()
-            conn.close()
-            for conf, out in rows:
-                if conf is not None and out in ("WIN", "LOSS", "BREAKEVEN"):
-                    confidences.append(float(conf))
-                    outcomes.append(1 if out == "WIN" else 0)
-            if len(confidences) >= 30:
-                logger.info("Loaded %d trade records from attribution.db", len(confidences))
-                return np.array(confidences), np.array(outcomes)
+            with sqlite3.connect(str(ATTRIBUTION_DB)) as conn:
+                rows = conn.execute(
+                    "SELECT confidence, outcome FROM attributions "
+                    "WHERE timestamp IS NOT NULL AND timestamp != '' "
+                    "ORDER BY timestamp ASC, id ASC"
+                ).fetchall()
+            for conf, outcome in rows:
+                if conf is None or outcome not in ("WIN", "LOSS"):
+                    continue
+                value = float(conf)
+                if np.isfinite(value) and 0.0 <= value <= 100.0:
+                    confidences.append(value)
+                    outcomes.append(1 if outcome == "WIN" else 0)
+            if len(confidences) >= MIN_CALIBRATION_TRADES:
+                logger.info("Loaded %d real outcomes from attribution.db", len(confidences))
+                return np.asarray(confidences), np.asarray(outcomes)
         except Exception as exc:
             logger.warning("Could not read attribution.db: %s", exc)
 
-    # 2. Try journal.csv
+    # Current journal schema uses signal_score; confidence is accepted for legacy files.
+    confidences.clear()
+    outcomes.clear()
     if JOURNAL_CSV.exists():
         try:
-            with open(JOURNAL_CSV, newline="", encoding="utf-8") as f:
-                reader = csv.DictReader(f)
+            journal_records = []
+            with open(JOURNAL_CSV, newline="", encoding="utf-8-sig") as handle:
+                reader = csv.DictReader(handle)
                 for row in reader:
                     try:
-                        conf = float(row.get("confidence") or 0)
-                        pnl = float(row.get("pnl_usd") or 0)
-                        if conf >= 30:
-                            confidences.append(conf)
-                            outcomes.append(1 if pnl > 0 else 0)
-                    except (ValueError, TypeError):
+                        timestamp_text = row.get("timestamp")
+                        if not timestamp_text:
+                            continue
+                        timestamp = datetime.fromisoformat(
+                            timestamp_text.replace("Z", "+00:00")
+                        )
+                        if timestamp.tzinfo is None:
+                            logger.warning("Skipping journal row with timezone-naive timestamp.")
+                            continue
+                        timestamp = timestamp.astimezone(timezone.utc)
+                        confidence = float(row.get("signal_score") or row.get("confidence") or 0)
+                        pnl_text = row.get("pnl_usd")
+                        if pnl_text in (None, ""):
+                            continue
+                        pnl = float(pnl_text)
+                        if confidence < 30 or not np.isfinite(confidence) or not np.isfinite(pnl) or pnl == 0:
+                            continue
+                        journal_records.append((timestamp, confidence, 1 if pnl > 0 else 0))
+                    except (ValueError, TypeError, OverflowError):
                         continue
-            if len(confidences) >= 30:
-                logger.info("Loaded %d trade records from journal.csv", len(confidences))
-                return np.array(confidences), np.array(outcomes)
+            journal_records.sort(key=lambda item: item[0])
+            confidences.extend(item[1] for item in journal_records)
+            outcomes.extend(item[2] for item in journal_records)
         except Exception as exc:
             logger.warning("Could not read journal.csv: %s", exc)
 
-    logger.info("Generating 300 synthetic trade confidence/outcome samples for calibration...")
-    np.random.seed(42)
-    # Synthetic samples spanning 50% to 95% stated confidence
-    conf_samples = np.random.uniform(50.0, 95.0, 350)
-    # True win probability has mild overconfidence bias: true_prob = 0.40 + 0.45 * (conf/100)
-    true_probs = 0.35 + 0.45 * (conf_samples / 100.0)
-    outcome_samples = (np.random.rand(350) < true_probs).astype(int)
+    if len(confidences) < MIN_CALIBRATION_TRADES:
+        logger.warning(
+            "Calibration skipped: %d/%d real completed trades available; no synthetic data generated.",
+            len(confidences), MIN_CALIBRATION_TRADES,
+        )
+        return np.asarray([], dtype=float), np.asarray([], dtype=int)
 
-    return conf_samples, outcome_samples
+    logger.info("Loaded %d real completed outcomes from journal.csv", len(confidences))
+    return np.asarray(confidences), np.asarray(outcomes)
 
 
 def compute_brier_score(y_true: np.ndarray, y_prob: np.ndarray) -> float:
@@ -127,18 +146,36 @@ def main():
     logger.info("=" * 60)
 
     confidences, outcomes = load_trade_calibration_data()
-    logger.info("Processing %d total samples for calibration fitting...", len(confidences))
+    if len(confidences) < MIN_CALIBRATION_TRADES:
+        logger.warning(
+            "No calibration artifact written: %d/%d real completed trades.",
+            len(confidences), MIN_CALIBRATION_TRADES,
+        )
+        return False
+    logger.info("Processing %d real completed samples for calibration fitting...", len(confidences))
 
-    # Scale stated confidence to 0..1
-    x_raw = confidences / 100.0
-    y_true = outcomes
+    # Chronological 80/20 split: fit isotonic mapping on earlier real trades
+    # and evaluate exactly once on the untouched latest segment.
+    x_all = confidences / 100.0
+    y_all = outcomes
+    split = int(len(x_all) * 0.80)
+    x_train, y_train = x_all[:split], y_all[:split]
+    x_test, y_test = x_all[split:], y_all[split:]
+    if len(x_test) < 30 or len(np.unique(y_train)) != 2 or len(np.unique(y_test)) != 2:
+        logger.warning(
+            "Calibration skipped: chronological train/test partitions need both classes "
+            "and at least 30 untouched test trades (train=%d test=%d).",
+            len(x_train), len(x_test),
+        )
+        return False
 
-    # Fit Isotonic Regression
     iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
-    iso.fit(x_raw, y_true)
-
-    # Predictions
-    calibrated_probs = iso.predict(x_raw)
+    iso.fit(x_train, y_train)
+    calibrated_probs = iso.predict(x_test)
+    confidences = confidences[split:]
+    outcomes = y_test
+    x_raw = x_test
+    y_true = y_test
 
     # Reliability Diagram Data per Decile Bucket
     bins = [(50, 60), (60, 70), (70, 80), (80, 90), (90, 100)]
@@ -198,7 +235,8 @@ def main():
     artifact = {
         "model_type": "Isotonic Regression",
         "fitted_at": datetime.now(timezone.utc).isoformat(),
-        "total_trades_fitted": len(confidences),
+        "total_trades_fitted": split,
+        "untouched_test_trades": len(y_test),
         "uncalibrated_brier": round(raw_brier, 4),
         "calibrated_brier": round(cal_brier, 4),
         "uncalibrated_ece": round(raw_ece, 4),
