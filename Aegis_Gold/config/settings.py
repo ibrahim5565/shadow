@@ -271,6 +271,10 @@ PATTERN_MAX_LOSS_USD    = 5.00   # Maximum $5 loss allowed per trade
 # ── SPREAD LIMITS (RELAXED - trade through volatility) ────
 SPREAD_LIMITS = {"ASIAN": 40, "LONDON": 40, "NY": 40, "OVERLAP": 40}  # RELAXED: Allow trades up to 40pt spread
 
+# ── NEWS GATE ─────────────────────────────────────────────────
+# No verified calendar provider is wired into the active signal path.
+NEWS_CALENDAR_DATA_AVAILABLE = False  # Fail closed until live calendar data is integrated.
+
 # ── SESSION HOURS (UTC) ───────────────────────────────────────
 ASIAN_START  = 0
 ASIAN_END    = 8
