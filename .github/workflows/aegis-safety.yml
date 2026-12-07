@@ -6,6 +6,7 @@ on:
       - "aegis/safety-hardening"
       - "audit/fix-overfit-2026-12-03"
       - "audit/safety-guards-2026-12-07"
+      - "audit/fix-ci-news-isolation-2026-12-07"
   pull_request:
     branches:
       - "shadow"
