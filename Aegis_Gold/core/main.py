@@ -2333,6 +2333,14 @@ async def main_loop():
                         except Exception as _sh_err:
                             logger.debug(f"[MODULE2B] Shadow decision write error: {_sh_err}")
 
+                        if decision.action == "TRADE" and not gateway.news_calendar_allows_entry(sym, primary_cand.get("candle_timestamp")):
+                            decision.action = "WAIT"
+                            decision.confidence = 0
+                            decision.news_clear = False
+                            decision.reason = "NEWS_GATE_BLOCKED | No verified news calendar data available"
+                            decision.signal_source = "NEWS_GATE"
+                            continue
+
                         # ── Requirement 2: FINAL DECISION IMMUTABILITY before order dispatch ──
                         if not verify_direction_integrity(decision):
                             logger.critical(
@@ -2581,6 +2589,14 @@ async def main_loop():
                                 logger.error(f"Error running LLM Trading Analyst: {analyst_err}", exc_info=True)
                                 
                             telegram.send(f"✅ Executing Queued Signal – {decision.direction} {sym} @ {session} (Score: {queued_cand['score']} | Conf: {decision.confidence}%)")
+
+                            if decision.action == "TRADE" and not gateway.news_calendar_allows_entry(sym, queued_cand.get("candle_timestamp")):
+                                decision.action = "WAIT"
+                                decision.confidence = 0
+                                decision.news_clear = False
+                                decision.reason = "NEWS_GATE_BLOCKED | No verified news calendar data available"
+                                decision.signal_source = "NEWS_GATE"
+                                continue
 
                             # ── Requirement 2: FINAL DECISION IMMUTABILITY before order dispatch ──
                             if not verify_direction_integrity(decision):
