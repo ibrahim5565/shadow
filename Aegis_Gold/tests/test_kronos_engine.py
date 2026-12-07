@@ -7,7 +7,10 @@
 import sys
 import os
 import unittest
+import pytest
 import numpy as np
+
+pytest.importorskip("torch", reason="Kronos engine tests require PyTorch")
 
 # Add Aegis_Gold root to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
