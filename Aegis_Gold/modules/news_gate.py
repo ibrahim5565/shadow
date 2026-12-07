@@ -27,3 +27,14 @@ class NewsCalendarGate:
                 candle_key[1],
             )
         return False
+
+    def apply_to_decision(self, decision, symbol: str, candle_time=None) -> bool:
+        """Return False and convert a candidate into WAIT when news is unavailable."""
+        if self.allows_entry(symbol, candle_time):
+            return True
+        decision.action = "WAIT"
+        decision.confidence = 0
+        decision.news_clear = False
+        decision.reason = "NEWS_GATE_BLOCKED | No verified news calendar data available"
+        decision.signal_source = "NEWS_GATE"
+        return False
