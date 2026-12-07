@@ -7,6 +7,7 @@ on:
       - "audit/fix-overfit-2026-12-03"
       - "audit/safety-guards-2026-12-07"
       - "audit/fix-ci-news-isolation-2026-12-07"
+      - "audit/continue-ci-hardening-2026-12-07"
   pull_request:
     branches:
       - "shadow"
@@ -38,3 +39,22 @@ jobs:
       - name: Run safety regression tests
         run: |
           pytest -q Aegis_Gold/tests
+
+  mt5-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install MT5 test dependencies
+        run: python -m pip install --upgrade pip pytest numpy pandas scipy psutil python-dotenv requests urllib3 scikit-learn MetaTrader5
+      - name: Verify MetaTrader5 package import
+        run: python -c "import MetaTrader5 as mt5; print('MetaTrader5 package import OK', mt5.__version__)"
+      - name: Run MT5-dependent non-terminal test suites
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "Aegis_Gold"
+          python -m pytest -q Aegis_Gold/tests/test_authoritative_pattern_architecture.py Aegis_Gold/tests/test_live_integration_verification.py Aegis_Gold/tests/test_sell_pipeline_replay.py Aegis_Gold/tests/test_sell_signals.py
