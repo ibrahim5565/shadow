@@ -183,3 +183,22 @@ def test_authorization_fails_closed_when_edge_and_cost_ids_missing():
     assert result.action == "WAIT"
     assert result.confidence == 0
     assert "AUTHORIZATION_FAILED" in result.reason
+
+
+
+def test_journal_mt5_reconciliation_includes_commission_swap_and_fee(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    script = Path(__file__).resolve().parents[1] / "scripts" / "reconcile_journal_mt5.py"
+    spec = importlib.util.spec_from_file_location("reconcile_journal_mt5", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    journal = tmp_path / "journal.csv"
+    journal.write_text("trade_id,pnl_usd\n123,8.5\n", encoding="utf-8")
+    deals = tmp_path / "deals.csv"
+    deals.write_text(
+        "position_id,profit,commission,swap,fee\n123,10,-1,-0.5,0\n",
+        encoding="utf-8",
+    )
+    assert module.reconcile(journal, deals, module.Decimal("0.01")) == 0
