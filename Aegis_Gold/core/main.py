@@ -7,6 +7,7 @@ XAUUSD + Local AI Brain. Fully Automated.
 import sys
 import os
 import csv
+import sqlite3
 import time
 import asyncio
 import logging
