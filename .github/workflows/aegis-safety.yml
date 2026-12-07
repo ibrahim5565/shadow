@@ -11,6 +11,7 @@ on:
     branches:
       - "shadow"
       - "aegis/safety-hardening"
+      - "audit/safety-guards-2026-12-07"
 
 jobs:
   static-and-regression:
