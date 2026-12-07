@@ -326,8 +326,8 @@ def get_pattern_entry_signal(
         bp = detect_big_pattern(symbol=symbol, candles_m5=closed_data, point=point)
         if bp and bp.bias in ("bullish", "bearish"):
             smc_patterns.append(bp)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
     bullish_candidates = []
     bearish_candidates = []
@@ -733,8 +733,8 @@ def _emit_decision_trace(symbol, gate, decision) -> None:
             getattr(decision, "reason", "?"),
             getattr(decision, "confidence", "?"),
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
 
 def _extract_candle_time(candle):
@@ -755,15 +755,15 @@ def _extract_candle_time(candle):
         try:
             if len(candle) > 0:
                 return candle[0]
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
         try:
             import pandas as pd  # local import: helper must stay light
 
             if isinstance(candle, pd.Series):
                 return candle.get("time")
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
     except Exception:
         return None
     return None
@@ -881,10 +881,8 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
               else [c[4] for c in candles_m5])
         rs = RSI(cl, 14)
         curr_rsi = rs[-1] if rs else 50.0
-    except Exception:
-        pass
-
-    # ═══════════════════════════════════════════════════════════
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
     # 1. AUTHORITATIVE PATTERN ENTRY SIGNAL (Requirements 1, 2, 3, 9, 14, 15)
     # ═══════════════════════════════════════════════════════════
     pattern_dir, pat_entry = get_pattern_entry_signal(
@@ -1224,8 +1222,8 @@ def decide(ticks=None, candles_m5=None, account: dict = None, risk_mgr=None, ses
     try:
         atrs = ATR(highs, lows, cl, 14)
         atr_val = atrs[-1] if atrs else 0.0
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
     rl_features = [
         float(decision.regime_score or 0.0),
