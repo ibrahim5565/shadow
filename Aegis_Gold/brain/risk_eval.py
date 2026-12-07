@@ -3,7 +3,11 @@ Layer D: Risk Evaluation
 Validates that constraints, loss limits, and R:R rules are unbroken.
 """
 from dataclasses import dataclass
+import logging
+import math
 from config import settings as cfg
+
+logger = logging.getLogger(__name__)
 
 @dataclass
 class RiskState:
@@ -44,15 +48,18 @@ def evaluate_risk(account: dict, structure, candles, risk_mgr, session: str, spr
     # if (tp_distance / sl_distance) < cfg.MIN_RR_RATIO:
     #     return RiskState(False, "R:R not sufficient.", 0)
         
-    # Check 4: Consecutive Loss Check
-    if risk_mgr is not None and hasattr(risk_mgr, 'consecutive_losses'):
-        try:
-            cl = getattr(risk_mgr, 'consecutive_losses')
-            if isinstance(cl, (int, float)) and cl >= cfg.MAX_CONSECUTIVE_LOSSES:
-                return RiskState(False, f"{cfg.MAX_CONSECUTIVE_LOSSES} consecutive losses. Pause active.", 0)
-        except Exception:
-            pass
-    # risk_mgr=None → shadow mode / lazy-bound → treat as cleared (no trade history)
+    # Check 4: Consecutive-loss evidence must be readable; otherwise reject.
+    if risk_mgr is None:
+        return RiskState(False, "Risk manager unavailable; consecutive-loss state cannot be verified", 0)
+    try:
+        cl = getattr(risk_mgr, "consecutive_losses")
+        if not isinstance(cl, (int, float)) or not math.isfinite(float(cl)) or cl < 0:
+            raise ValueError("consecutive_losses is missing or invalid")
+        if cl >= cfg.MAX_CONSECUTIVE_LOSSES:
+            return RiskState(False, f"{cfg.MAX_CONSECUTIVE_LOSSES} consecutive losses. Pause active.", 0)
+    except Exception as exc:
+        logger.exception("Consecutive-loss check failed; rejecting candidate")
+        return RiskState(False, f"Consecutive-loss state unavailable: {exc}", 0)
     
 
     # Quality Map
