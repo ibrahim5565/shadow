@@ -1067,16 +1067,6 @@ def _decide_impl(ticks, candles_m5, account: dict, risk_mgr, session: str,
         signal_timestamp=pat_entry.candle_time,
     )
 
-    # Fail closed: no verified news-calendar feed is currently wired into this path.
-    if not decision.news_clear:
-        decision.action = "WAIT"
-        decision.confidence = 0
-        decision.reason = "NEWS_GATE_BLOCKED | No verified news calendar data available"
-        decision.signal_source = "NEWS_GATE"
-        logger.warning("[%s] Entry blocked: news calendar data unavailable", symbol)
-        _emit_decision_trace(symbol, "NEWS_GATE", decision)
-        return decision
-
     # Attach canonical authorization
     decision = _attach_authorization(
         decision, symbol, candles_m5, spread, point, risk_mgr, lot,
