@@ -53,7 +53,9 @@ def load_trade_calibration_data() -> tuple:
         try:
             with sqlite3.connect(str(ATTRIBUTION_DB)) as conn:
                 rows = conn.execute(
-                    "SELECT confidence, outcome FROM attributions ORDER BY rowid ASC"
+                    "SELECT confidence, outcome FROM attributions "
+                    "WHERE timestamp IS NOT NULL AND timestamp != '' "
+                    "ORDER BY timestamp ASC, id ASC"
                 ).fetchall()
             for conf, outcome in rows:
                 if conf is None or outcome not in ("WIN", "LOSS"):
@@ -73,10 +75,21 @@ def load_trade_calibration_data() -> tuple:
     outcomes.clear()
     if JOURNAL_CSV.exists():
         try:
+            journal_records = []
             with open(JOURNAL_CSV, newline="", encoding="utf-8-sig") as handle:
                 reader = csv.DictReader(handle)
                 for row in reader:
                     try:
+                        timestamp_text = row.get("timestamp")
+                        if not timestamp_text:
+                            continue
+                        timestamp = datetime.fromisoformat(
+                            timestamp_text.replace("Z", "+00:00")
+                        )
+                        if timestamp.tzinfo is None:
+                            logger.warning("Skipping journal row with timezone-naive timestamp.")
+                            continue
+                        timestamp = timestamp.astimezone(timezone.utc)
                         confidence = float(row.get("signal_score") or row.get("confidence") or 0)
                         pnl_text = row.get("pnl_usd")
                         if pnl_text in (None, ""):
@@ -84,10 +97,12 @@ def load_trade_calibration_data() -> tuple:
                         pnl = float(pnl_text)
                         if confidence < 30 or not np.isfinite(confidence) or not np.isfinite(pnl) or pnl == 0:
                             continue
-                        confidences.append(confidence)
-                        outcomes.append(1 if pnl > 0 else 0)
+                        journal_records.append((timestamp, confidence, 1 if pnl > 0 else 0))
                     except (ValueError, TypeError, OverflowError):
                         continue
+            journal_records.sort(key=lambda item: item[0])
+            confidences.extend(item[1] for item in journal_records)
+            outcomes.extend(item[2] for item in journal_records)
         except Exception as exc:
             logger.warning("Could not read journal.csv: %s", exc)
 
