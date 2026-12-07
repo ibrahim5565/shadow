@@ -271,3 +271,35 @@ def test_cooldown_state_read_error_fails_closed(monkeypatch):
 
     monkeypatch.setattr(builtins, "open", denied_open)
     assert manager.get_cooldown_left() == float("inf")
+
+
+@pytest.mark.parametrize("entry_route", ["normal", "queued"])
+def test_shared_news_gate_converts_every_dispatch_route_to_wait(monkeypatch, caplog, entry_route):
+    from types import SimpleNamespace
+    from modules.news_gate import NewsCalendarGate
+    from config import settings as cfg
+
+    monkeypatch.setattr(cfg, "NEWS_CALENDAR_DATA_AVAILABLE", False)
+    monkeypatch.setattr(cfg, "BLOCK_ENTRIES_WHEN_NEWS_UNAVAILABLE", True)
+    gate = NewsCalendarGate()
+    decision = SimpleNamespace(
+        action="TRADE", confidence=88, news_clear=True,
+        reason="candidate", signal_source="PATTERN_ENGINE"
+    )
+    candle = "2026-12-07T10:00:00"
+
+    assert gate.apply_to_decision(decision, "XAUUSD", candle) is False
+    assert decision.action == "WAIT"
+    assert decision.confidence == 0
+    assert decision.reason.startswith("NEWS_GATE_BLOCKED")
+    assert decision.signal_source == "NEWS_GATE"
+    assert gate.apply_to_decision(decision, "XAUUSD", candle) is False
+    assert caplog.text.count("ALL ENTRIES BLOCKED: news calendar unavailable") == 1
+
+
+def test_normal_and_queued_core_dispatches_use_shared_news_gate():
+    from pathlib import Path
+
+    source = (Path(__file__).parents[1] / "core" / "main.py").read_text(encoding="utf-8")
+    assert 'gateway.enforce_news_gate(decision, sym, primary_cand.get("candle_timestamp"))' in source
+    assert 'gateway.enforce_news_gate(decision, sym, queued_cand.get("candle_timestamp"))' in source
