@@ -36,17 +36,27 @@ jobs:
           python -m py_compile Aegis_Gold/archive/BOT_FINAL.py Aegis_Gold/archive/BOT_WORKING.py
           python -m py_compile Aegis_Gold/archive/PRODUCTION_BOT.py Aegis_Gold/archive/TRADE_NOW.py
           python -m py_compile mt5_rsi_bot.py
-      - name: Install Ruff
-        run: python -m pip install ruff
-      - name: Check active-path undefined names and unused imports/variables
-        run: |
-          ruff check --select F401,F811,F821,F841 Aegis_Gold/start_aegis.py Aegis_Gold/core/main.py Aegis_Gold/brain/brain.py Aegis_Gold/brain/risk_eval.py Aegis_Gold/modules/risk_manager.py Aegis_Gold/modules/mt5_gateway.py Aegis_Gold/brain/position_supervisor.py
       - name: Compile active path
         run: |
           python -m py_compile Aegis_Gold/start_aegis.py Aegis_Gold/core/main.py Aegis_Gold/brain/brain.py Aegis_Gold/brain/risk_eval.py Aegis_Gold/modules/risk_manager.py Aegis_Gold/modules/mt5_gateway.py Aegis_Gold/brain/position_supervisor.py
       - name: Run safety regression tests
         run: |
           pytest -q Aegis_Gold/tests
+
+  active-path-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Ruff
+        run: python -m pip install ruff
+      - name: Check active-path undefined names and unused imports/variables
+        run: |
+          ruff check --select F401,F811,F821,F841 Aegis_Gold/start_aegis.py Aegis_Gold/core/main.py Aegis_Gold/brain/brain.py Aegis_Gold/brain/risk_eval.py Aegis_Gold/modules/risk_manager.py Aegis_Gold/modules/mt5_gateway.py Aegis_Gold/brain/position_supervisor.py
 
   mt5-windows:
     runs-on: windows-latest
