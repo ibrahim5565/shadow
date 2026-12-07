@@ -79,3 +79,36 @@ def test_ml_minimum_training_size_is_at_least_300():
     from config import settings
 
     assert settings.ML_MIN_TRAINING_DATA >= 300
+
+
+
+def test_calibration_journal_is_sorted_by_utc_timestamp(tmp_path, monkeypatch):
+    pytest.importorskip("sklearn")
+    from datetime import datetime, timedelta, timezone
+    from brain import train_calibration
+
+    monkeypatch.setattr(train_calibration, "ATTRIBUTION_DB", tmp_path / "missing.db")
+    monkeypatch.setattr(train_calibration, "MIN_CALIBRATION_TRADES", 200)
+    journal = tmp_path / "journal.csv"
+    fields = ["timestamp", "signal_score", "pnl_usd"]
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    rows = []
+    for i in reversed(range(200)):
+        rows.append({
+            "timestamp": (start + timedelta(minutes=i)).isoformat(),
+            "signal_score": str(50 + (i % 40)),
+            "pnl_usd": "1.0" if i % 2 else "-1.0",
+        })
+    with journal.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    monkeypatch.setattr(train_calibration, "JOURNAL_CSV", journal)
+
+    confidences, outcomes = train_calibration.load_trade_calibration_data()
+
+    assert len(confidences) == 200
+    assert confidences[0] == 50.0
+    assert confidences[-1] == 89.0
+    assert outcomes[0] == 0
+    assert outcomes[-1] == 1
