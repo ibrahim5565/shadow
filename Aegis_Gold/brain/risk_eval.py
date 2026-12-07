@@ -15,9 +15,21 @@ def evaluate_risk(account: dict, structure, candles, risk_mgr, session: str, spr
     """
     Evaluates execution risk to prevent overtrading and revenge trading.
     """
-    # Check 1: Daily Trade Limit (Unlimited trades)
-    # Daily limits removed per user request
+    # Check 1: Daily loss and completed-trade limits fail closed.
+    if risk_mgr is None:
+        return RiskState(False, "Risk manager unavailable; daily limits cannot be verified", 0)
+    current_equity = account.get("equity") if isinstance(account, dict) else None
+    if current_equity is None:
+        return RiskState(False, "Account equity unavailable; daily loss limit cannot be verified", 0)
+    try:
+        if risk_mgr.is_daily_loss_limit_reached(float(current_equity)):
+            return RiskState(False, "Daily loss limit reached", 0)
+        if not risk_mgr.daily_trades_ok():
+            return RiskState(False, "Daily trade limit reached", 0)
+    except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+        return RiskState(False, f"Daily risk limits unavailable: {exc}", 0)
         
+
     # Check 2: Spread Check
     if spread > cfg.SPREAD_LIMITS.get(session, 40):
         return RiskState(False, f"Spread {spread:.0f}pts too wide for {session} session", 0)
@@ -42,8 +54,7 @@ def evaluate_risk(account: dict, structure, candles, risk_mgr, session: str, spr
             pass
     # risk_mgr=None → shadow mode / lazy-bound → treat as cleared (no trade history)
     
-    # Daily Loss Check: DISABLED (per user request - unlimited daily loss allowed)
-        
+
     # Quality Map
     quality_score = 50
     if session == "OVERLAP":
