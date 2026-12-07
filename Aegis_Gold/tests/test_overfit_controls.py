@@ -202,3 +202,11 @@ def test_journal_mt5_reconciliation_includes_commission_swap_and_fee(tmp_path):
         encoding="utf-8",
     )
     assert module.reconcile(journal, deals, module.Decimal("0.01")) == 0
+
+
+
+def test_demo_execution_configuration_is_hard_locked():
+    from config import settings
+
+    assert settings.DEMO_MODE is True
+    assert settings.EXECUTION_ENABLED is False
