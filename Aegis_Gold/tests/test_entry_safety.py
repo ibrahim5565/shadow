@@ -39,8 +39,15 @@ class EntrySafetyGuardTests(unittest.TestCase):
         self.assertFalse(result.allowed)
         self.assertEqual(result.reason, "ORDER_ALREADY_RESERVED_FOR_SYMBOL_CANDLE")
 
-    def test_new_candle_can_be_reserved(self):
+    def test_one_pending_or_open_entry_blocks_later_candles(self):
         self.assertTrue(self.guard.reserve_entry(**self.kwargs).allowed)
+        result = self.guard.reserve_entry(**{**self.kwargs, "candle_id": 1783080300})
+        self.assertFalse(result.allowed)
+        self.assertEqual(result.reason, "POSITION_ALREADY_OPEN_OR_ENTRY_PENDING")
+
+    def test_next_candle_allowed_only_after_position_close(self):
+        self.assertTrue(self.guard.reserve_entry(**self.kwargs).allowed)
+        self.guard.release_symbol_after_close("XAUUSD")
         result = self.guard.reserve_entry(**{**self.kwargs, "candle_id": 1783080300})
         self.assertTrue(result.allowed)
 
