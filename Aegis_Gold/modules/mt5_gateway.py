@@ -13,6 +13,7 @@ import MetaTrader5 as mt5
 
 from config import settings as cfg
 from quant_ai.execution.demo_guard import DemoGuard
+from modules.news_gate import NewsCalendarGate
 
 logger = logging.getLogger("aegis.mt5")
 
@@ -23,6 +24,7 @@ class MT5Gateway:
     def __init__(self):
         # Cached symbol properties — { "SYMBOL": { "point": ..., "digits": ... } }
         self.symbols_data: dict[str, dict] = {}
+        self._news_gate = NewsCalendarGate()
 
         # Tick buffer kept in RAM
         self.tick_buffer: dict[str, deque] = {}  # symbol -> ticks
@@ -134,8 +136,8 @@ class MT5Gateway:
         if self._tg_send:
             try:
                 self._tg_send(msg)
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
     def _track_error(self, tag: str, msg: str):
         self._error_counts[tag] = self._error_counts.get(tag, 0) + 1
@@ -308,8 +310,8 @@ class MT5Gateway:
     def reconnect(self) -> bool:
         try:
             mt5.shutdown()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
         time.sleep(2)
         ok = self.initialize()
         if ok:
@@ -319,10 +321,8 @@ class MT5Gateway:
     def shutdown(self):
         try:
             mt5.shutdown()
-        except Exception:
-            pass
-
-    # ── market data ────────────────────────────────────────────
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
     def get_ticks(self, symbol: str, count: int = 200):
         """Fetch latest ticks for a specific symbol."""
@@ -455,8 +455,8 @@ class MT5Gateway:
                     self.symbols_data[symbol]["min_lot"]  = min_lot
                     self.symbols_data[symbol]["max_lot"]  = max_lot
                     self.symbols_data[symbol]["lot_step"] = lot_step
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
         if not min_lot or min_lot <= 0:
             min_lot = 0.01
@@ -625,9 +625,26 @@ class MT5Gateway:
         logger.info("[OK] [SL SAFETY VERIFICATION PASSED] Mandatory broker-side SL floor active for all symbols.")
         return True
 
-    def execute_order(self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int, session: str = "LONDON"):
+    def _get_news_gate(self):
+        gate = getattr(self, "_news_gate", None)
+        if gate is None:
+            gate = NewsCalendarGate()
+            self._news_gate = gate
+        return gate
+
+    def news_calendar_allows_entry(self, symbol: str, candle_time=None) -> bool:
+        """Shared fail-closed news check used before authorization and final MT5 dispatch."""
+        return self._get_news_gate().allows_entry(symbol, candle_time)
+
+    def enforce_news_gate(self, decision, symbol: str, candle_time=None) -> bool:
+        """Convert unavailable-news candidates to WAIT using the shared gate."""
+        return self._get_news_gate().apply_to_decision(decision, symbol, candle_time)
+
+    def execute_order(self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int, session: str = "LONDON", candle_time=None):
         """Execute market order for a specific symbol with mandatory hard SL enforcement."""
         try:
+            if direction in ("BUY", "SELL") and not self.news_calendar_allows_entry(symbol, candle_time):
+                return None, 0, 0
             if not self._execution_permitted("open order"):
                 return None, 0, 0
             precheck = self.pre_execution_check(symbol, direction, session=session, lot=lot)

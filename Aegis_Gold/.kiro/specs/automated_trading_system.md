@@ -342,7 +342,7 @@ Uptime: 0h 0m 0s
 
 🔄 MT5 RECONNECTED
 Status: ✅ CONNECTED
-Account: 10010503332 (Live)
+Account: [REDACTED] (Live)
 Balance: $5,000.00
 
 ⚠️ VPS CPU SPIKE
@@ -372,7 +372,7 @@ Spread: 2pts (LONDON)
 
 ### Required (.env)
 ```
-MT5_LOGIN=10010503332
+MT5_LOGIN=[REDACTED]
 MT5_PASSWORD=your_password
 MT5_SERVER=MetaQuotes-Demo
 TELEGRAM_TOKEN=your_bot_token

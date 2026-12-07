@@ -7,6 +7,7 @@ XAUUSD + Local AI Brain. Fully Automated.
 import sys
 import os
 import csv
+import sqlite3
 import time
 import asyncio
 import logging
@@ -25,10 +26,8 @@ from flask_cors import CORS
 if sys.stdout and hasattr(sys.stdout, 'reconfigure'):
     try:
         sys.stdout.reconfigure(encoding='utf-8')
-    except Exception:
-        pass
-
-# ── Path fix ───────────────────────────────────────────────────
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
@@ -254,10 +253,8 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
         dd_val = risk.calculate_current_drawdown(equity)
         if dd_val is not None and np.isfinite(float(dd_val)):
             performance_context["current_drawdown_pct"] = round(float(dd_val), 2)
-    except Exception:
-        pass
-
-    # Volatility regime
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
     from brain.quant_feature_engine import QuantFeatureEngine
     vol_regime = decision.regime
     try:
@@ -265,8 +262,8 @@ def run_llm_analyst_evaluation(sym, decision, spread, session, equity, sym_point
         qfe = QuantFeatureEngine()
         res_qfe = qfe.analyze(closes)
         vol_regime = f"Hurst:{res_qfe.get('hurst', 0.5):.2f}_Entropy:{res_qfe.get('entropy_shannon', 0.0):.2f}"
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
     market_microstructure = {
         "symbol": sym,
@@ -398,7 +395,7 @@ def get_price_symbol(symbol):
                 "session": shared_state.get("session", "---"),
             })
     except Exception as e:
-        pass
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", e)
     return jsonify({"symbol": sym, "price": 0, "spread": 0, "history": [], "time": "---", "session": "---"})
 
 @api.route('/status')
@@ -1318,10 +1315,8 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
         _sl_pts = abs(float(symbol_analysis_state.get(symbol, {}).get("sl_points", 0) or 0))
         if _sl_pts > 0 and pnl_points != 0:
             _rr_multiple = round(pnl_points / _sl_pts, 3)
-    except Exception:
-        pass
-
-    # Write attribution row
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
     try:
         from brain.attribution_writer import write_attribution
         
@@ -1330,8 +1325,8 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
         try:
             _historical_edge = _ctx.get("historical_edge", "neutral")
             _microstructure_quality = _ctx.get("microstructure_quality", "clean")
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
         write_attribution(
             ticket=ticket,
@@ -1614,8 +1609,8 @@ async def main_loop():
                             except Exception:
                                 try:
                                     ticks_list.append({'bid': float(t[1]), 'ask': float(t[2])})
-                                except Exception:
-                                    pass
+                                except Exception as exc:
+                                    logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
                         if not ticks_list:
                             continue
 
@@ -1632,8 +1627,8 @@ async def main_loop():
                                         'open': float(c[1]), 'high': float(c[2]),
                                         'low': float(c[3]),  'close': float(c[4])
                                     })
-                                except Exception:
-                                    pass
+                                except Exception as exc:
+                                    logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
                         if len(candles_list) < 5:
                             continue
 
@@ -1937,8 +1932,8 @@ async def main_loop():
                         lot = float(args[0])
                         risk.override_lot(lot)
                         telegram.send(f"✅ Next trade lot overridden to {lot}")
-                    except ValueError:
-                        pass
+                    except ValueError as exc:
+                        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
                 else:
                     # Let TelegramBot handle /status, /health, /trades, etc.
                     telegram._dispatch_command(cmd, args)
@@ -1973,10 +1968,8 @@ async def main_loop():
                         shared_state["total_losses"]  = p_stats.get("losses", rs["today_losses"])
                         shared_state["win_rate"]      = p_stats.get("win_rate", 0.0)
                         shared_state["profit_factor"] = p_stats.get("profit_factor", 1.0)
-                except Exception:
-                    pass
-
-            # ── 11b. Periodic Safety Validation Checks (every 20 scans) ───────
+                except Exception as exc:
+                    logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
             if loop_count % 20 == 0:
                 try:
                     from brain.naked_position_monitor import check_and_protect_open_positions
@@ -2063,8 +2056,8 @@ async def main_loop():
                         from brain.brain import _extract_candle_time
                         if candles_m5 is not None and len(candles_m5) >= 1:
                             _closed_ct = _extract_candle_time(candles_m5[-1])
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
                     logger.info(
                         f"[CANDLE_TRACE] symbol={sym} closed_candle_time={_closed_ct} "
                         f"forming_candle_time=NONE pattern={decision.pattern} "
@@ -2340,6 +2333,9 @@ async def main_loop():
                         except Exception as _sh_err:
                             logger.debug(f"[MODULE2B] Shadow decision write error: {_sh_err}")
 
+                        if decision.action == "TRADE" and not gateway.enforce_news_gate(decision, sym, primary_cand.get("candle_timestamp")):
+                            continue
+
                         # ── Requirement 2: FINAL DECISION IMMUTABILITY before order dispatch ──
                         if not verify_direction_integrity(decision):
                             logger.critical(
@@ -2372,6 +2368,7 @@ async def main_loop():
                             decision.tp_points,
                             decision.sl_points,
                             session,
+                            primary_cand.get("candle_timestamp"),
                         )
 
                         last_latency = latency
@@ -2405,8 +2402,8 @@ async def main_loop():
                                         try:
                                             with open(chal_ticket_path, "r") as _tf:
                                                 chal_data = _json_chal.load(_tf)
-                                        except Exception:
-                                            pass
+                                        except Exception as exc:
+                                            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
                                     chal_data[str(result.order)] = True
                                     with open(chal_ticket_path, "w") as _tf:
                                         _json_chal.dump(chal_data, _tf, indent=2)
@@ -2429,8 +2426,8 @@ async def main_loop():
                                             try:
                                                 with open(ticket_dec_path) as _tf:
                                                     ticket_data = _json4.load(_tf)
-                                            except Exception:
-                                                pass
+                                            except Exception as exc:
+                                                logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
                                         ticket_data[str(result.order)] = sym_shadow
                                         with open(ticket_dec_path, "w") as _tf:
                                             _json4.dump(ticket_data, _tf, indent=2)
@@ -2588,6 +2585,9 @@ async def main_loop():
                                 
                             telegram.send(f"✅ Executing Queued Signal – {decision.direction} {sym} @ {session} (Score: {queued_cand['score']} | Conf: {decision.confidence}%)")
 
+                            if decision.action == "TRADE" and not gateway.enforce_news_gate(decision, sym, queued_cand.get("candle_timestamp")):
+                                continue
+
                             # ── Requirement 2: FINAL DECISION IMMUTABILITY before order dispatch ──
                             if not verify_direction_integrity(decision):
                                 logger.critical(
@@ -2620,6 +2620,7 @@ async def main_loop():
                                 decision.tp_points,
                                 decision.sl_points,
                                 session,
+                                queued_cand.get("candle_timestamp"),
                             )
                             last_latency = latency
 
@@ -2652,8 +2653,8 @@ async def main_loop():
                                             try:
                                                 with open(chal_ticket_path, "r") as _tf:
                                                     chal_data = _json_chal.load(_tf)
-                                            except Exception:
-                                                pass
+                                            except Exception as exc:
+                                                logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
                                         chal_data[str(result.order)] = True
                                         with open(chal_ticket_path, "w") as _tf:
                                             _json_chal.dump(chal_data, _tf, indent=2)
@@ -2676,8 +2677,8 @@ async def main_loop():
                                                 try:
                                                     with open(ticket_dec_path) as _tf:
                                                         ticket_data = _json4.load(_tf)
-                                                except Exception:
-                                                    pass
+                                                except Exception as exc:
+                                                    logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
                                             ticket_data[str(result.order)] = sym_shadow
                                             with open(ticket_dec_path, "w") as _tf:
                                                 _json4.dump(ticket_data, _tf, indent=2)
@@ -2818,8 +2819,8 @@ def main():
     def _cleanup_lock():
         try:
             os.remove(LOCK_FILE)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
     atexit.register(_cleanup_lock)
 
     print("=" * 55)

@@ -5,6 +5,9 @@ import sys
 import os
 
 sys.stdout.reconfigure(encoding='utf-8')
+
+import pytest
+pytest.importorskip("MetaTrader5", reason="MT5 gateway dependency unavailable")
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from modules.risk_manager import RiskManager

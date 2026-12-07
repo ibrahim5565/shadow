@@ -27,6 +27,9 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest
+pytest.importorskip("MetaTrader5", reason="MT5 integration tests require MetaTrader5")
+
 import MetaTrader5 as mt5
 
 from brain.brain import (

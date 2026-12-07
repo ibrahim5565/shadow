@@ -35,6 +35,11 @@ from datetime import datetime, timedelta
 import os
 import sys
 
+import pytest
+
+# MT5 gateway integration tests require the Windows-only MetaTrader5 package.
+pytest.importorskip("MetaTrader5", reason="MetaTrader5 package is unavailable on this runner")
+
 # Add project root to sys.path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

@@ -1,0 +1,16 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "mt5-account-identifier"
+description = "MT5 account/login identifier"
+regex = '''(?i)(?:MT5_LOGIN|MT5_ACCOUNT|account(?:_number)?|login)\s*[:=]\s*["']?\d{7,12}'''
+tags = ["account", "mt5", "identifier"]
+
+[[rules]]
+id = "plaintext-credential-assignment"
+description = "Hardcoded password, token, or API credential assignment"
+regex = '''(?i)(?:MT5_PASSWORD|PASSWORD|PASS|TELEGRAM_TOKEN|BOT_TOKEN|API_KEY|CLAUDE_API_KEY)\s*[:=]\s*["']([^"']{8,})["']'''
+secretGroup = 1
+entropy = 3.0
+tags = ["credential", "password", "token", "api-key"]

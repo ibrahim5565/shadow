@@ -210,3 +210,96 @@ def test_demo_execution_configuration_is_hard_locked():
 
     assert settings.DEMO_MODE is True
     assert settings.EXECUTION_ENABLED is False
+
+
+@pytest.mark.parametrize("route", ["normal", "queued"])
+def test_all_gateway_entry_routes_fail_closed_without_news(monkeypatch, caplog, route):
+    pytest.importorskip("MetaTrader5", reason="Gateway unit test requires MetaTrader5 import")
+    from modules.mt5_gateway import MT5Gateway
+    from config import settings as cfg
+
+    monkeypatch.setattr(cfg, "NEWS_CALENDAR_DATA_AVAILABLE", False)
+    monkeypatch.setattr(cfg, "BLOCK_ENTRIES_WHEN_NEWS_UNAVAILABLE", True)
+    gateway = MT5Gateway.__new__(MT5Gateway)
+    gateway._news_blocked_candles = set()
+
+    # Both normal and queued dispatches call the same gateway method.
+    result = gateway.execute_order(
+        "XAUUSD", "BUY", 0.01, 300, 150, "LONDON",
+        candle_time="2026-12-07T10:00:00"
+    )
+    assert result == (None, 0, 0)
+    # Repeated attempt for the same candle remains blocked and logs only once.
+    assert gateway.execute_order(
+        "XAUUSD", "SELL", 0.01, 300, 150, "LONDON",
+        candle_time="2026-12-07T10:00:00"
+    ) == (None, 0, 0)
+    assert caplog.text.count("ALL ENTRIES BLOCKED: news calendar unavailable") == 1
+
+
+def test_consecutive_loss_state_exception_rejects_candidate(caplog):
+    from brain.risk_eval import evaluate_risk
+
+    class BrokenRisk:
+        def is_daily_loss_limit_reached(self, equity):
+            return False
+
+        def daily_trades_ok(self):
+            return True
+
+        @property
+        def consecutive_losses(self):
+            raise RuntimeError("trade history read failed")
+
+    result = evaluate_risk(
+        {"equity": 1000.0}, None, None, BrokenRisk(), "LONDON", 1.0
+    )
+    assert result.approved is False
+    assert "Consecutive-loss state unavailable" in result.rejection_reason
+    assert "Consecutive-loss check failed; rejecting candidate" in caplog.text
+
+
+def test_cooldown_state_read_error_fails_closed(monkeypatch):
+    import builtins
+    from modules.risk_manager import RiskManager
+
+    manager = RiskManager.__new__(RiskManager)
+    monkeypatch.setattr("modules.risk_manager.os.path.exists", lambda _path: True)
+
+    def denied_open(*args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(builtins, "open", denied_open)
+    assert manager.get_cooldown_left() == float("inf")
+
+
+@pytest.mark.parametrize("entry_route", ["normal", "queued"])
+def test_shared_news_gate_converts_every_dispatch_route_to_wait(monkeypatch, caplog, entry_route):
+    from types import SimpleNamespace
+    from modules.news_gate import NewsCalendarGate
+    from config import settings as cfg
+
+    monkeypatch.setattr(cfg, "NEWS_CALENDAR_DATA_AVAILABLE", False)
+    monkeypatch.setattr(cfg, "BLOCK_ENTRIES_WHEN_NEWS_UNAVAILABLE", True)
+    gate = NewsCalendarGate()
+    decision = SimpleNamespace(
+        action="TRADE", confidence=88, news_clear=True,
+        reason="candidate", signal_source="PATTERN_ENGINE"
+    )
+    candle = "2026-12-07T10:00:00"
+
+    assert gate.apply_to_decision(decision, "XAUUSD", candle) is False
+    assert decision.action == "WAIT"
+    assert decision.confidence == 0
+    assert decision.reason.startswith("NEWS_GATE_BLOCKED")
+    assert decision.signal_source == "NEWS_GATE"
+    assert gate.apply_to_decision(decision, "XAUUSD", candle) is False
+    assert caplog.text.count("ALL ENTRIES BLOCKED: news calendar unavailable") == 1
+
+
+def test_normal_and_queued_core_dispatches_use_shared_news_gate():
+    from pathlib import Path
+
+    source = (Path(__file__).parents[1] / "core" / "main.py").read_text(encoding="utf-8")
+    assert 'gateway.enforce_news_gate(decision, sym, primary_cand.get("candle_timestamp"))' in source
+    assert 'gateway.enforce_news_gate(decision, sym, queued_cand.get("candle_timestamp"))' in source

@@ -12,7 +12,8 @@ and verifies programmatically that:
 import sys
 import time
 import unittest
-import MetaTrader5 as mt5
+import pytest
+mt5 = pytest.importorskip("MetaTrader5", reason="MT5 terminal integration test requires MetaTrader5")
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent.parent

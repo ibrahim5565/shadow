@@ -35,10 +35,8 @@ ENV/
 *.sw?
 
 # Application Data & Large DBs/Logs
-Aegis_Gold/data/*
-!Aegis_Gold/data/.gitkeep
-Aegis_Gold/logs/*
-!Aegis_Gold/logs/.gitkeep
+**/data/
+**/logs/
 Aegis_Gold/onnx_exports/*
 !Aegis_Gold/onnx_exports/.gitkeep
 
@@ -49,9 +47,9 @@ Aegis_Gold/models/backup_*
 Aegis_Gold/models/checkpoints/
 
 # Generic log and state files
+**/*.gz
 *.log
 *.db
-*.csv
 *.lock
 bot_errors.txt
 bot_trades.txt
