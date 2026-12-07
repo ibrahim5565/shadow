@@ -112,3 +112,27 @@ def test_calibration_journal_is_sorted_by_utc_timestamp(tmp_path, monkeypatch):
     assert confidences[-1] == 89.0
     assert outcomes[0] == 0
     assert outcomes[-1] == 1
+
+
+
+def test_risk_eval_blocks_when_daily_trade_limit_reached(monkeypatch):
+    from brain import risk_eval
+
+    class Risk:
+        def is_daily_loss_limit_reached(self, equity):
+            return False
+        def daily_trades_ok(self):
+            return False
+
+    monkeypatch.setattr(risk_eval.cfg, "SPREAD_LIMITS", {"LONDON": 40})
+    result = risk_eval.evaluate_risk({"equity": 1000.0}, None, None, Risk(), "LONDON", 10)
+    assert not result.approved
+    assert "Daily trade limit" in result.rejection_reason
+
+
+def test_risk_eval_fails_closed_without_risk_manager():
+    from brain.risk_eval import evaluate_risk
+
+    result = evaluate_risk({"equity": 1000.0}, None, None, None, "LONDON", 10)
+    assert not result.approved
+    assert "Risk manager unavailable" in result.rejection_reason
