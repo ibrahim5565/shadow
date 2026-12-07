@@ -248,6 +248,10 @@ ADX_PERIOD       = 14
 RSI_PERIOD       = 14
 ATR_PERIOD       = 14
 
+# ── POSITION MANAGEMENT FEATURES ──────────────────────────────
+BREAKEVEN_ENABLED = False  # Disabled pending historical validation and dedicated tests.
+TRAILING_STOP_ENABLED = False  # Disabled pending historical validation and dedicated tests.
+
 # ── EXECUTION (OPTIMIZED - NO TP/SL ON ORDERS) ─────────────────────────────────────────────
 LOOP_DELAY_SEC        = 1.0   # Increased from 0.3s to reduce CPU load
 SCAN_INTERVAL        = 5      # Increased from 2s to 5s for CPU stability
