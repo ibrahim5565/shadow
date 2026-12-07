@@ -2372,6 +2372,7 @@ async def main_loop():
                             decision.tp_points,
                             decision.sl_points,
                             session,
+                            primary_cand.get("candle_timestamp"),
                         )
 
                         last_latency = latency
@@ -2620,6 +2621,7 @@ async def main_loop():
                                 decision.tp_points,
                                 decision.sl_points,
                                 session,
+                                queued_cand.get("candle_timestamp"),
                             )
                             last_latency = latency
 
