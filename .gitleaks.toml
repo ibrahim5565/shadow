@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "mt5-account-identifier"
+description = "MT5 account/login identifier"
+regex = '''(?i)(?:MT5_LOGIN|MT5_ACCOUNT|account(?:_number)?|login)\s*[:=]\s*["']?\d{7,12}'''
+tags = ["account", "mt5", "identifier"]
