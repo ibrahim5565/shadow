@@ -131,4 +131,4 @@ jobs:
         run: go install github.com/zricethezav/gitleaks/v8@latest
       - name: Scan all reachable branch history (redacted)
         run: |
-          "$(go env GOPATH)/bin/gitleaks" git --redact --log-opts="--all" --exit-code=1 .
+          "$(go env GOPATH)/bin/gitleaks" git --config .gitleaks.toml --redact --log-opts="--all" --exit-code=1 .
