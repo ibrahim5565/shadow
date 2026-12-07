@@ -395,7 +395,7 @@ def get_price_symbol(symbol):
                 "session": shared_state.get("session", "---"),
             })
     except Exception as e:
-        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
+        logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", e)
     return jsonify({"symbol": sym, "price": 0, "spread": 0, "history": [], "time": "---", "session": "---"})
 
 @api.route('/status')
