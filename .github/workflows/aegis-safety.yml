@@ -35,26 +35,4 @@ jobs:
           python -m py_compile mt5_rsi_bot.py
       - name: Run safety regression tests
         run: |
-          pytest -q \
-            Aegis_Gold/tests/test_demo_guard_fail_closed.py \
-            Aegis_Gold/tests/test_demo_unrestricted_mode.py \
-            Aegis_Gold/tests/test_pattern_audit_buy_sell_symmetry.py \
-            Aegis_Gold/tests/test_pattern_audit_no_lookahead.py \
-            Aegis_Gold/tests/test_pattern_audit_wait_confidence_zero.py \
-            Aegis_Gold/tests/test_wait_confidence_invariant.py \
-            Aegis_Gold/tests/test_legacy_execution_disabled.py \
-            Aegis_Gold/tests/test_sl_enforcement.py \
-            Aegis_Gold/tests/test_telegram_safe_controls.py \
-            Aegis_Gold/tests/test_quant_risk_engine_safety.py \
-            Aegis_Gold/tests/test_quant_backtest_safety.py \
-            Aegis_Gold/tests/test_authorization_paths.py \
-            Aegis_Gold/tests/test_candle_execution_marking.py \
-            Aegis_Gold/tests/test_closed_candle_ndarray.py \
-            Aegis_Gold/tests/test_free_llm_analyst.py \
-            Aegis_Gold/tests/test_pattern_backtest.py \
-            Aegis_Gold/tests/test_ev_decision_engine.py \
-            Aegis_Gold/tests/test_walk_forward_validator.py \
-            Aegis_Gold/tests/test_pattern_outcome_tracker.py \
-            Aegis_Gold/tests/test_trade_history_guard.py \
-            Aegis_Gold/tests/test_breakeven_accounting.py \
-            Aegis_Gold/tests/test_overfit_controls.py
+          pytest -q Aegis_Gold/tests
