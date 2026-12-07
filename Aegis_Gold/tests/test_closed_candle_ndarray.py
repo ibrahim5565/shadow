@@ -62,6 +62,7 @@ def _closed_only_frame(closed_rows):
 def _permissive_risk():
     risk = MagicMock()
     risk.lot_override = 0.0
+    risk.consecutive_losses = 0
     risk.can_trade.return_value = True
     risk.is_daily_loss_limit_reached.return_value = False
     risk.volatility_scaled_lot.side_effect = lambda *a, **k: 0.01
