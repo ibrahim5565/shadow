@@ -257,3 +257,17 @@ def test_consecutive_loss_state_exception_rejects_candidate(caplog):
     assert result.approved is False
     assert "Consecutive-loss state unavailable" in result.rejection_reason
     assert "Consecutive-loss check failed; rejecting candidate" in caplog.text
+
+
+def test_cooldown_state_read_error_fails_closed(monkeypatch):
+    import builtins
+    from modules.risk_manager import RiskManager
+
+    manager = RiskManager.__new__(RiskManager)
+    monkeypatch.setattr("modules.risk_manager.os.path.exists", lambda _path: True)
+
+    def denied_open(*args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(builtins, "open", denied_open)
+    assert manager.get_cooldown_left() == float("inf")
