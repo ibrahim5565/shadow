@@ -423,7 +423,8 @@ class RiskManager:
                 if cooldown_until:
                     return max(0.0, cooldown_until - time.time())
         except Exception as exc:
-            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
+            logger.error("Cooldown state unavailable; blocking entries: %s", exc)
+            return float("inf")
         return 0.0
 
     def can_trade(self, session: str = "LONDON", symbol: str = "", direction: str = "",
