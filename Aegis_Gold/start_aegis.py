@@ -65,16 +65,16 @@ class SafeRotatingFileHandler(logging.handlers.RotatingFileHandler):
     def doRollover(self):
         try:
             super().doRollover()
-        except (PermissionError, OSError):
-            pass  # Windows file lock during rotation — silently skip
+        except (PermissionError, OSError) as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
     def emit(self, record):
         try:
             if self.shouldRollover(record):
                 self.doRollover()
             logging.FileHandler.emit(self, record)
-        except (PermissionError, OSError):
-            pass  # File locked by another process — skip this log record
+        except (PermissionError, OSError) as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
         except Exception:
             self.handleError(record)
 
