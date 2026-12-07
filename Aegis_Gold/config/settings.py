@@ -277,7 +277,8 @@ SPREAD_LIMITS = {"ASIAN": 40, "LONDON": 40, "NY": 40, "OVERLAP": 40}  # RELAXED:
 
 # ── NEWS GATE ─────────────────────────────────────────────────
 # No verified calendar provider is wired into the active signal path.
-NEWS_CALENDAR_DATA_AVAILABLE = False  # Fail closed until live calendar data is integrated.
+NEWS_CALENDAR_DATA_AVAILABLE = False
+BLOCK_ENTRIES_WHEN_NEWS_UNAVAILABLE = True  # Fail closed until live calendar data is integrated.
 
 # ── SESSION HOURS (UTC) ───────────────────────────────────────
 ASIAN_START  = 0
