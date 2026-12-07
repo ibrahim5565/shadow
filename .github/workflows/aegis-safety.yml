@@ -130,5 +130,19 @@ jobs:
       - name: Install Gitleaks
         run: go install github.com/zricethezav/gitleaks/v8@latest
       - name: Scan all reachable branch history (redacted)
+        shell: bash
         run: |
-          "$(go env GOPATH)/bin/gitleaks" git --config .gitleaks.toml --redact --log-opts="--all" --exit-code=1 .
+          set +e
+          "$(go env GOPATH)/bin/gitleaks" git --config .gitleaks.toml --redact --report-format json --report-path gitleaks-report.json --log-opts="--all" --exit-code=1 .
+          scan_status=$?
+          if [ -f gitleaks-report.json ]; then
+            cat gitleaks-report.json
+          fi
+          exit "$scan_status"
+      - name: Upload redacted Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: redacted-gitleaks-history-report
+          path: gitleaks-report.json
+          if-no-files-found: ignore
