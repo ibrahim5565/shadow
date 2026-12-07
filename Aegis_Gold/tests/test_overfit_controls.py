@@ -143,3 +143,12 @@ def test_pattern_news_gate_defaults_to_unavailable():
     from config import settings
 
     assert settings.NEWS_CALENDAR_DATA_AVAILABLE is False
+
+
+
+def test_opposite_direction_bypass_is_absent_from_main_loop():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "core" / "main.py").read_text(encoding="utf-8")
+    assert "opposite_dir_exception" not in source
+    assert "OPPOSITE DIRECTION EXCEPTION" not in source
