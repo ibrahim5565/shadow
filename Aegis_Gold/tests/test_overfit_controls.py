@@ -214,6 +214,7 @@ def test_demo_execution_configuration_is_hard_locked():
 
 @pytest.mark.parametrize("route", ["normal", "queued"])
 def test_all_gateway_entry_routes_fail_closed_without_news(monkeypatch, caplog, route):
+    pytest.importorskip("MetaTrader5", reason="Gateway unit test requires MetaTrader5 import")
     from modules.mt5_gateway import MT5Gateway
     from config import settings as cfg
 
