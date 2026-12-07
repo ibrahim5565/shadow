@@ -152,3 +152,16 @@ def test_opposite_direction_bypass_is_absent_from_main_loop():
     source = (Path(__file__).resolve().parents[1] / "core" / "main.py").read_text(encoding="utf-8")
     assert "opposite_dir_exception" not in source
     assert "OPPOSITE DIRECTION EXCEPTION" not in source
+
+
+
+def test_breakeven_and_trailing_are_explicitly_disabled():
+    from config import settings
+    from modules.risk_manager import RiskManager
+
+    assert settings.BREAKEVEN_ENABLED is False
+    assert settings.TRAILING_STOP_ENABLED is False
+    # Methods must be callable and report no modification when disabled.
+    manager = RiskManager.__new__(RiskManager)
+    assert manager.check_breakeven(object()) is False
+    assert manager.check_trailing_stop(object()) is False
