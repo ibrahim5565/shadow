@@ -23,6 +23,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from brain.brain import _decide_impl, _extract_candle_time, get_pattern_entry_signal
+from config import settings as cfg
 
 MT5_DTYPE = np.dtype([
     ("time", "<i8"), ("open", "<f8"), ("high", "<f8"),
@@ -115,7 +116,9 @@ def test_forming_bar_mutation_does_not_change_signal():
     assert abs(entry_base.entry_price - entry_wild.entry_price) < 1e-9
 
 
-def test_repeated_signal_without_oos_edge_never_authorizes():
+def test_repeated_signal_without_oos_edge_never_authorizes(monkeypatch):
+    # Isolate the edge-evidence guard from the independent news fail-closed guard.
+    monkeypatch.setattr(cfg, "NEWS_CALENDAR_DATA_AVAILABLE", True)
     _reset_caches()
     closed = _closed_bars()
     arr = _ndarray_with_forming(closed)
@@ -133,7 +136,9 @@ def test_repeated_signal_without_oos_edge_never_authorizes():
     _reset_caches()
 
 
-def test_new_closed_candle_is_timestamped_separately_even_while_edge_is_missing():
+def test_new_closed_candle_is_timestamped_separately_even_while_edge_is_missing(monkeypatch):
+    # Isolate the edge-evidence guard from the independent news fail-closed guard.
+    monkeypatch.setattr(cfg, "NEWS_CALENDAR_DATA_AVAILABLE", True)
     _reset_caches()
     closed = _closed_bars()
     risk = _permissive_risk()
@@ -158,7 +163,9 @@ def test_new_closed_candle_is_timestamped_separately_even_while_edge_is_missing(
     _reset_caches()
 
 
-def test_decide_impl_uses_latest_bar_when_gateway_supplies_closed_only_data():
+def test_decide_impl_uses_latest_bar_when_gateway_supplies_closed_only_data(monkeypatch):
+    # Isolate the edge-evidence guard from the independent news fail-closed guard.
+    monkeypatch.setattr(cfg, "NEWS_CALENDAR_DATA_AVAILABLE", True)
     """Production gateway starts at MT5 shift 1; its final row is already closed."""
     _reset_caches()
     closed = _closed_bars()
