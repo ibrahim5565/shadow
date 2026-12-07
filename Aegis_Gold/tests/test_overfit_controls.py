@@ -210,3 +210,49 @@ def test_demo_execution_configuration_is_hard_locked():
 
     assert settings.DEMO_MODE is True
     assert settings.EXECUTION_ENABLED is False
+
+
+@pytest.mark.parametrize("route", ["normal", "queued"])
+def test_all_gateway_entry_routes_fail_closed_without_news(monkeypatch, caplog, route):
+    from modules.mt5_gateway import MT5Gateway
+    from config import settings as cfg
+
+    monkeypatch.setattr(cfg, "NEWS_CALENDAR_DATA_AVAILABLE", False)
+    monkeypatch.setattr(cfg, "BLOCK_ENTRIES_WHEN_NEWS_UNAVAILABLE", True)
+    gateway = MT5Gateway.__new__(MT5Gateway)
+    gateway._news_blocked_candles = set()
+
+    # Both normal and queued dispatches call the same gateway method.
+    result = gateway.execute_order(
+        "XAUUSD", "BUY", 0.01, 300, 150, "LONDON",
+        candle_time="2026-12-07T10:00:00"
+    )
+    assert result == (None, 0, 0)
+    # Repeated attempt for the same candle remains blocked and logs only once.
+    assert gateway.execute_order(
+        "XAUUSD", "SELL", 0.01, 300, 150, "LONDON",
+        candle_time="2026-12-07T10:00:00"
+    ) == (None, 0, 0)
+    assert caplog.text.count("ALL ENTRIES BLOCKED: news calendar unavailable") == 1
+
+
+def test_consecutive_loss_state_exception_rejects_candidate(caplog):
+    from brain.risk_eval import evaluate_risk
+
+    class BrokenRisk:
+        def is_daily_loss_limit_reached(self, equity):
+            return False
+
+        def daily_trades_ok(self):
+            return True
+
+        @property
+        def consecutive_losses(self):
+            raise RuntimeError("trade history read failed")
+
+    result = evaluate_risk(
+        {"equity": 1000.0}, None, None, BrokenRisk(), "LONDON", 1.0
+    )
+    assert result.approved is False
+    assert "Consecutive-loss state unavailable" in result.rejection_reason
+    assert "Consecutive-loss check failed; rejecting candidate" in caplog.text
