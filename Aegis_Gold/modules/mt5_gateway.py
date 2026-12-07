@@ -23,6 +23,7 @@ class MT5Gateway:
     def __init__(self):
         # Cached symbol properties — { "SYMBOL": { "point": ..., "digits": ... } }
         self.symbols_data: dict[str, dict] = {}
+        self._news_blocked_candles: set[tuple[str, str]] = set()
 
         # Tick buffer kept in RAM
         self.tick_buffer: dict[str, deque] = {}  # symbol -> ticks
@@ -625,9 +626,15 @@ class MT5Gateway:
         logger.info("[OK] [SL SAFETY VERIFICATION PASSED] Mandatory broker-side SL floor active for all symbols.")
         return True
 
-    def execute_order(self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int, session: str = "LONDON"):
+    def execute_order(self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int, session: str = "LONDON", candle_time=None):
         """Execute market order for a specific symbol with mandatory hard SL enforcement."""
         try:
+            if direction in ("BUY", "SELL") and getattr(cfg, "BLOCK_ENTRIES_WHEN_NEWS_UNAVAILABLE", True) and not getattr(cfg, "NEWS_CALENDAR_DATA_AVAILABLE", False):
+                candle_key = (str(symbol), str(candle_time) if candle_time is not None else "UNKNOWN_CANDLE")
+                if candle_key not in self._news_blocked_candles:
+                    self._news_blocked_candles.add(candle_key)
+                    logger.error("ALL ENTRIES BLOCKED: news calendar unavailable | symbol=%s candle=%s", symbol, candle_key[1])
+                return None, 0, 0
             if not self._execution_permitted("open order"):
                 return None, 0, 0
             precheck = self.pre_execution_check(symbol, direction, session=session, lot=lot)
