@@ -136,3 +136,10 @@ def test_risk_eval_fails_closed_without_risk_manager():
     result = evaluate_risk({"equity": 1000.0}, None, None, None, "LONDON", 10)
     assert not result.approved
     assert "Risk manager unavailable" in result.rejection_reason
+
+
+
+def test_pattern_news_gate_defaults_to_unavailable():
+    from config import settings
+
+    assert settings.NEWS_CALENDAR_DATA_AVAILABLE is False
