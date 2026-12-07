@@ -82,10 +82,8 @@ class RiskManager:
         if self._tg_send:
             try:
                 self._tg_send(msg)
-            except Exception:
-                pass
-
-    # ── Daily Init ────────────────────────────────────────────
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
 
     def init_daily(self, equity: float):
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -201,8 +199,8 @@ class RiskManager:
             try:
                 if os.path.exists(temp_path):
                     os.remove(temp_path)
-            except OSError:
-                pass
+            except OSError as exc:
+                logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
             return False
 
     def is_locked(self) -> bool:
@@ -357,10 +355,6 @@ class RiskManager:
         No per-tick SL/TP modifications allowed.
         """
         return
-        try:
-            pass
-        except Exception as exc:
-            pass
 
     def clear_dynamic_tp_state(self, ticket: int):
         """Call this when a trade closes to free memory."""
@@ -428,8 +422,8 @@ class RiskManager:
                 cooldown_until = state.get("cooldown_until")
                 if cooldown_until:
                     return max(0.0, cooldown_until - time.time())
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Suppressed optional-operation exception: %s", exc)
         return 0.0
 
     def can_trade(self, session: str = "LONDON", symbol: str = "", direction: str = "",
