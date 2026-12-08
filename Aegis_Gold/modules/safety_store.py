@@ -6,6 +6,7 @@ be tested on every platform. All day boundaries are UTC.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,7 +15,7 @@ class SafetyStore:
     def __init__(self, database_path: str | Path):
         self.database_path = str(database_path)
         Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as connection:
+        with self._session() as connection:
             connection.execute(
                 """CREATE TABLE IF NOT EXISTS daily_order_counts (
                     utc_day TEXT PRIMARY KEY,
@@ -28,6 +29,14 @@ class SafetyStore:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=FULL")
         return connection
+
+    @contextmanager
+    def _session(self):
+        connection = self._connect()
+        try:
+            yield connection
+        finally:
+            connection.close()
 
     @staticmethod
     def utc_day(timestamp: float | None = None) -> str:
