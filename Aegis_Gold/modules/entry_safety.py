@@ -1,13 +1,9 @@
-"""Isolated entry-safety policy; intentionally not wired into the trading path.
+"""Entry-safety policy used by ranked/queued preflight and final gateway checks.
 
-Integration requirements before use:
-- Supply a durable, UTC-day trade count (not RiskManager.daily_trades alone).
-- Supply current open position symbols from the broker immediately before dispatch.
-- Supply the timestamp/identity of the closed M5 candle that generated the signal.
-- Configure max_spread_to_sl_ratio from validated broker-cost research. None fails closed.
-- Call reserve_entry immediately before order dispatch; clear/rebuild reservations on restart.
-- Keep the symbol reservation until broker confirms the position has closed; release it
-  after a confirmed rejected entry or confirmed position close.
+The process-local guard handles closed-candle identity, per-symbol reservations,
+and duplicate entry prevention. The SQLite SafetyStore remains authoritative for
+the UTC daily order cap and persisted per-symbol stop-out cooldown. Reservations
+are released only after a confirmed rejected entry or broker-confirmed close.
 
 This module does not submit, modify, or close orders.
 """
@@ -37,7 +33,7 @@ class EntryGateResult:
 
 
 class EntrySafetyGuard:
-    """Thread-safe, in-memory entry reservation checks for later reviewed integration."""
+    """Thread-safe process-local reservations paired with the durable SafetyStore."""
 
     def __init__(self, config: EntrySafetyConfig):
         if config.max_daily_trades <= 0:
