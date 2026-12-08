@@ -25,6 +25,21 @@ jobs:
           python-version: "3.12"
       - name: Install test dependency
         run: python -m pip install --upgrade python-dotenv
+      - name: Compile modified runtime modules
+        working-directory: Aegis_Gold
+        run: |
+          python -m py_compile \
+            config/settings.py \
+            core/main.py \
+            modules/entry_paths.py \
+            modules/entry_safety.py \
+            modules/instance_lock.py \
+            modules/lot_safety.py \
+            modules/mt5_gateway.py \
+            modules/risk_manager.py \
+            modules/safety_store.py \
+            brain/brain.py \
+            watchdog.py
       - name: Run isolated safety tests
         working-directory: Aegis_Gold
         shell: bash
