@@ -2034,33 +2034,43 @@ def _validate_kelly_flag() -> None:
 
 
 def main():
-    # Process lock to prevent duplicate instances
-    LOCK_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "bot.lock")
-    os.makedirs(os.path.dirname(LOCK_FILE), exist_ok=True)
-
-    if os.path.exists(LOCK_FILE):
-        try:
-            with open(LOCK_FILE, "r") as f:
-                old_pid = int(f.read().strip())
-            if psutil.pid_exists(old_pid):
-                print(f"[LOCK] Another bot instance is running (PID {old_pid}). Exiting.")
-                sys.exit(0)
-            else:
-                print(f"[LOCK] Stale lock found (PID {old_pid} dead). Cleaning up.")
-                os.remove(LOCK_FILE)
-        except Exception:
-            os.remove(LOCK_FILE)
-
-    with open(LOCK_FILE, "w") as f:
-        f.write(str(os.getpid()))
-
     import atexit
-    def _cleanup_lock():
-        try:
-            os.remove(LOCK_FILE)
-        except Exception:
-            pass
-    atexit.register(_cleanup_lock)
+    import subprocess
+    from modules.instance_lock import SingleInstanceLock
+
+    lock_file = os.path.join(os.path.dirname(__file__), "..", "data", "bot.lock")
+    process_lock = SingleInstanceLock(lock_file)
+    if not process_lock.acquire():
+        logger.critical("[LOCK] Another Aegis instance owns the OS lock; refusing startup.")
+        raise SystemExit(1)
+    atexit.register(process_lock.release)
+
+    try:
+        git_result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(BASE_DIR),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        git_sha = git_result.stdout.strip()
+    except Exception as exc:
+        git_sha = "unknown"
+        logger.warning("[STARTUP] Could not resolve Git SHA: %s", exc)
+
+    logger.info("[STARTUP] PID=%s GIT_SHA=%s", os.getpid(), git_sha)
+    logger.warning(
+        "[SAFETY LIMITS] daily_order_cap=%s spread_to_sl_ratio=%s stopout_cooldown_sec=%s "
+        "max_lot_by_symbol=%s news_gate_enabled=%s news_blackout_minutes=%s execution_enabled=%s",
+        getattr(cfg, "DAILY_ORDER_CAP", "UNCONFIGURED"),
+        getattr(cfg, "MAX_SPREAD_TO_SL_RATIO", "UNCONFIGURED"),
+        getattr(cfg, "STOPOUT_COOLDOWN_SEC", "UNCONFIGURED"),
+        {symbol: values.get("max_lot") for symbol, values in cfg.SYMBOLS_CONFIG.items()},
+        getattr(cfg, "NEWS_GATE_ENABLED", "UNCONFIGURED"),
+        getattr(cfg, "NEWS_BLACKOUT_MINUTES", "UNCONFIGURED"),
+        getattr(cfg, "EXECUTION_ENABLED", False),
+    )
 
     print("=" * 55)
     print("   AEGIS-GOLD v6.0 ULTRA — AI TRADING BOT")
