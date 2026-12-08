@@ -194,6 +194,23 @@ def analyse(positions, initial_equity=None):
     total_net = sum(p["net_pnl"] for p in positions)
     summary = {
         "closed_positions": count,
+        "per_position": [
+            {
+                "position_id": p["position_id"],
+                "symbol": p["symbol"],
+                "direction": p["direction"],
+                "open_time_utc": p["open_time"].isoformat(),
+                "close_time_utc": p["close_time"].isoformat(),
+                "hold_seconds": round(p["hold_seconds"], 2),
+                "profit": round(p["profit"], 2),
+                "commission": round(p["commission"], 2),
+                "swap": round(p["swap"], 2),
+                "fee": round(p["fee"], 2),
+                "net_pnl": round(p["net_pnl"], 2),
+                "close_reason": p["close_reason"],
+            }
+            for p in positions
+        ],
         "net_pnl": round(total_net, 2),
         "gross_profit": round(gross_profit, 2),
         "gross_loss": round(-gross_loss, 2),

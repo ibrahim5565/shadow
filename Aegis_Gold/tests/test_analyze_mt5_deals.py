@@ -35,6 +35,9 @@ class AnalyzeMT5DealsTests(unittest.TestCase):
 
         report = ANALYZER.analyse(positions, initial_equity=1000)
         self.assertEqual(report["closed_positions"], 2)
+        self.assertEqual(report["per_position"][0]["position_id"], 11)
+        self.assertAlmostEqual(report["per_position"][0]["net_pnl"], 8.2)
+        self.assertEqual(report["per_position"][1]["close_reason"], "SL")
         self.assertEqual(report["win_rate_pct"], 50.0)
         self.assertAlmostEqual(report["profit_factor"], 8.2 / 6.0, places=3)
         self.assertAlmostEqual(report["expectancy_per_position"], 1.1)
