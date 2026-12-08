@@ -47,6 +47,9 @@ _console_handler.setFormatter(_formatter)
 
 logging.basicConfig(level=logging.INFO, handlers=[_file_handler, _console_handler])
 logger = logging.getLogger("watchdog")
+from modules.instance_lock import SingleInstanceLock
+
+_watchdog_lock = None
 recovery_logger = logging.getLogger("watchdog.recovery")
 recovery_logger.addHandler(_recovery_handler)
 
@@ -63,30 +66,14 @@ MAX_BOT_MEMORY_MB = 1500  # Bot legitimately uses ~800 MB with OMEGA AI engines
 
 
 def acquire_lock():
-    """Acquire process lock. Exit if another watchdog is running."""
-    if os.path.exists(LOCK_FILE):
-        try:
-            with open(LOCK_FILE, "r") as f:
-                old_pid = int(f.read().strip())
-            if psutil.pid_exists(old_pid):
-                logger.error(f"Another watchdog is running (PID {old_pid}). Exiting.")
-                sys.exit(0)
-            else:
-                logger.warning(f"Stale watchdog lock (PID {old_pid}). Cleaning up.")
-                os.remove(LOCK_FILE)
-        except Exception:
-            os.remove(LOCK_FILE)
-    
-    with open(LOCK_FILE, "w") as f:
-        f.write(str(os.getpid()))
-    
-    def _cleanup():
-        try:
-            os.remove(LOCK_FILE)
-        except Exception:
-            pass
-    atexit.register(_cleanup)
-    logger.info(f"Watchdog lock acquired (PID {os.getpid()})")
+    """Acquire an OS-backed lock; retained PID text is informational only."""
+    global _watchdog_lock
+    _watchdog_lock = SingleInstanceLock(LOCK_FILE)
+    if not _watchdog_lock.acquire():
+        logger.critical("Another watchdog owns the OS lock; refusing duplicate startup.")
+        raise SystemExit(1)
+    atexit.register(_watchdog_lock.release)
+    logger.info("Watchdog lock acquired (PID %s)", os.getpid())
 
 
 def send_telegram(text: str):
@@ -290,7 +277,18 @@ def run_bot():
 
 
 def main():
+    import subprocess
     acquire_lock()
+    try:
+        git_result = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=BASE_DIR,
+            capture_output=True, text=True, timeout=5, check=True
+        )
+        git_sha = git_result.stdout.strip()
+    except Exception as exc:
+        git_sha = "unknown"
+        logger.warning("Could not resolve Git SHA at watchdog startup: %s", exc)
+    logger.info("[WATCHDOG STARTUP] PID=%s GIT_SHA=%s", os.getpid(), git_sha)
 
     logger.info("═══ AEGIS WATCHDOG v6.0 ACTIVE ═══")
     send_telegram("🚀 <b>[WATCHDOG] Active</b>\nAegis-Gold Autonomous Watchdog is online and monitoring.")
