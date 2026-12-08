@@ -237,6 +237,18 @@ class OrderManager:
                 "type_filling": self._get_filling_mode(symbol_info),
             }
             
+            sys.path.insert(0, os.path.join(os.path.dirname(__file__), "Aegis_Gold"))
+            
+            from config import settings as _aegis_cfg
+            
+            from modules.demo_execution import demo_execution_permission as _aegis_demo_permission
+            
+            _aegis_allowed, _aegis_reason = _aegis_demo_permission(mt5, _aegis_cfg, request["symbol"])
+            
+            if not _aegis_allowed:
+            
+                raise SystemExit(f"Legacy order refused by demo execution gate: {_aegis_reason}")
+            
             result = mt5.order_send(request)
             if result.retcode != mt5.TRADE_RETCODE_DONE:
                 raise RuntimeError(f"Order placement failed. Return Code: {result.retcode} ({result.comment})")
@@ -278,6 +290,18 @@ class OrderManager:
                 "type_time": mt5.ORDER_TIME_GTC,
                 "type_filling": self._get_filling_mode(symbol_info),
             }
+            
+            sys.path.insert(0, os.path.join(os.path.dirname(__file__), "Aegis_Gold"))
+            
+            from config import settings as _aegis_cfg
+            
+            from modules.demo_execution import demo_execution_permission as _aegis_demo_permission
+            
+            _aegis_allowed, _aegis_reason = _aegis_demo_permission(mt5, _aegis_cfg, request["symbol"])
+            
+            if not _aegis_allowed:
+            
+                raise SystemExit(f"Legacy order refused by demo execution gate: {_aegis_reason}")
             
             result = mt5.order_send(request)
             if result.retcode != mt5.TRADE_RETCODE_DONE:
@@ -325,6 +349,18 @@ class OrderManager:
                         "type_time": mt5.ORDER_TIME_GTC,
                         "type_filling": self._get_filling_mode(symbol_info),
                     }
+                    
+                    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "Aegis_Gold"))
+                    
+                    from config import settings as _aegis_cfg
+                    
+                    from modules.demo_execution import demo_execution_permission as _aegis_demo_permission
+                    
+                    _aegis_allowed, _aegis_reason = _aegis_demo_permission(mt5, _aegis_cfg, request["symbol"])
+                    
+                    if not _aegis_allowed:
+                    
+                        raise SystemExit(f"Legacy order refused by demo execution gate: {_aegis_reason}")
                     
                     result = mt5.order_send(request)
                     if result.retcode != mt5.TRADE_RETCODE_DONE:

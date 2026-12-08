@@ -37,6 +37,21 @@ class LegacyExecutionGuardTests(unittest.TestCase):
             if previous is not None:
                 os.environ["AEGIS_ALLOW_LEGACY_EXECUTION"] = previous
 
+    def test_legacy_order_send_calls_require_the_demo_permission_helper(self):
+        for relative_path in LEGACY_SCRIPTS:
+            source = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
+            cursor = 0
+            while True:
+                send_at = source.find("mt5.order_send(", cursor)
+                if send_at < 0:
+                    break
+                permission_at = source.rfind("_aegis_demo_permission(", 0, send_at)
+                self.assertGreaterEqual(
+                    permission_at, 0,
+                    f"{relative_path} has an order_send without demo account authorization",
+                )
+                cursor = send_at + 1
+
     def test_watchdog_emergency_legacy_order_path_has_default_refuse_guard(self):
         path = REPO_ROOT / "Aegis_Gold" / "watchdog.py"
         source = path.read_text(encoding="utf-8")

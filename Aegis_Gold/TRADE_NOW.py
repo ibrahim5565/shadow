@@ -132,6 +132,11 @@ def main():
                 }
                 
                 print(f"  🚀 EXECUTING {direction} | Lot:{lot} SL:{sl_pts} TP:{tp_pts}")
+                from config import settings as _aegis_cfg
+                from modules.demo_execution import demo_execution_permission as _aegis_demo_permission
+                _aegis_allowed, _aegis_reason = _aegis_demo_permission(mt5, _aegis_cfg, request["symbol"])
+                if not _aegis_allowed:
+                    raise SystemExit(f"Legacy order refused by demo execution gate: {_aegis_reason}")
                 result = mt5.order_send(request)
                 
                 if result.retcode == mt5.TRADE_RETCODE_DONE:
