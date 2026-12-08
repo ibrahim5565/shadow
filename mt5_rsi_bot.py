@@ -11,7 +11,7 @@ Description: Executes a fixed 0.1 lot trade on XAUUSD (H4 timeframe) based on RS
 # Archived standalone trading script: refuse execution unless explicitly opted in.
 import os as _aegis_legacy_guard_os
 if _aegis_legacy_guard_os.environ.get("AEGIS_ALLOW_LEGACY_EXECUTION") != "1":
-    raise SystemExit("Legacy standalone execution refused; set AEGIS_ALLOW_LEGACY_EXECUTION=1 only for an explicit isolated test.")
+    raise SystemExit("Legacy standalone execution disabled by default; set AEGIS_ALLOW_LEGACY_EXECUTION=1 only for an explicit isolated test.")
 
 
 

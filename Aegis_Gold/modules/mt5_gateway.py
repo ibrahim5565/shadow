@@ -431,6 +431,9 @@ class MT5Gateway:
                     direction, symbol, preflight_gate.reason
                 )
                 return None, 0, 0
+            if not getattr(cfg, "EXECUTION_ENABLED", False):
+                logger.warning("[EXECUTION DISABLED] Refusing order_send for %s", symbol)
+                return None, 0, 0
             demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
             if not demo_allowed:
                 logger.critical(
