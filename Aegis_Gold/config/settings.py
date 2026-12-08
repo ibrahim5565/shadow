@@ -5,6 +5,14 @@ load_dotenv()
 
 # ── MODE ──────────────────────────────────────────────────────
 DEMO_MODE = True   # Set to False for live trading
+# Execution remains explicitly disabled during isolated safety hardening.
+EXECUTION_ENABLED = False
+
+# Durable safety policy (daily counter is stored in SQLite using UTC dates).
+DAILY_ORDER_CAP = 10
+MAX_SPREAD_TO_SL_RATIO = 0.20
+STOPOUT_COOLDOWN_SEC = 300
+NEWS_GATE_ENABLED = True
 
 # ── MT5 CONNECTION CONFIGURATION ────────────────────────────────
 # Credentials read from .env (never hardcode in source)
@@ -117,8 +125,8 @@ UNSTOPPABLE_MODE           = True   # UNSTOPPABLE MODE
 
 # ── TRADE LIMITS (UNLIMITED - NO RESTRICTIONS - NEVER PAUSE) ────────────────
 MIN_TRADES_PER_DAY     = 0      # No minimum
-MAX_TRADES_PER_DAY     = 999999999 # UNLIMITED - Take every opportunity
-MAX_DAILY_TRADES       = 999999999 # UNLIMITED
+MAX_TRADES_PER_DAY     = DAILY_ORDER_CAP  # Hard daily order cap
+MAX_DAILY_TRADES       = DAILY_ORDER_CAP  # Compatibility alias; persistent counter is authoritative
 MAX_OPEN_TRADES        = 999999    # UNLIMITED open positions
 MAX_OPEN_TRADES_PER_SYMBOL = 999999  # UNLIMITED positions per symbol
 MAX_CONSECUTIVE_LOSSES = 999999999 # NEVER pause - keep trading through infinite losses
