@@ -1482,6 +1482,7 @@ async def main_loop():
                         t,
                     )
                     continue
+                gateway.release_entry_reservation(sym_closed)
                 asyncio.create_task(process_closed_trade(t, sym_closed, gateway, risk, ai_supervisor, telegram, loop, executor))
             
             save_ladder(ladder)
