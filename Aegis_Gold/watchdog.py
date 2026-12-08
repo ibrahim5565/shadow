@@ -20,6 +20,7 @@ import requests
 import psutil
 from dotenv import load_dotenv
 from config import settings as cfg
+from modules.demo_execution import demo_execution_permission
 
 # ── Path setup ─────────────────────────────────────────────────
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -383,6 +384,13 @@ def _flatten_all_positions_emergency():
                 ticket = pos.ticket
                 symbol = pos.symbol
                 lot = pos.volume
+                demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
+                if not demo_allowed:
+                    logger.critical(
+                        "[DEMO EXECUTION GATE] Refusing watchdog close for %s position %s: %s",
+                        symbol, ticket, demo_reason
+                    )
+                    continue
                 # mt5.POSITION_TYPE_BUY = 0, mt5.POSITION_TYPE_SELL = 1
                 order_type = mt5.ORDER_TYPE_SELL if pos.type == 0 else mt5.ORDER_TYPE_BUY
                 

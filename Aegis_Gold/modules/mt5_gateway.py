@@ -565,8 +565,9 @@ class MT5Gateway:
                 "deviation": 10,
                 "type_filling": self._get_filling_mode(symbol),
             }
-            if not getattr(cfg, "EXECUTION_ENABLED", False):
-                logger.warning("[EXECUTION DISABLED] Suppressing close for %s", symbol)
+            demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
+            if not demo_allowed:
+                logger.critical("[DEMO EXECUTION GATE] Refusing close_position for %s: %s", symbol, demo_reason)
                 return None
             result = mt5.order_send(request)
             return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
@@ -606,8 +607,9 @@ class MT5Gateway:
                 "deviation": 10,
                 "type_filling": self._get_filling_mode(symbol),
             }
-            if not getattr(cfg, "EXECUTION_ENABLED", False):
-                logger.warning("[EXECUTION DISABLED] Suppressing partial close for %s", symbol)
+            demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
+            if not demo_allowed:
+                logger.critical("[DEMO EXECUTION GATE] Refusing close_partial_position for %s: %s", symbol, demo_reason)
                 return None
             result = mt5.order_send(request)
             return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
@@ -633,8 +635,9 @@ class MT5Gateway:
                 "sl": round(new_sl, digits),
                 "tp": pos.tp,
             }
-            if not getattr(cfg, "EXECUTION_ENABLED", False):
-                logger.warning("[EXECUTION DISABLED] Suppressing SL modification for %s", symbol)
+            demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
+            if not demo_allowed:
+                logger.critical("[DEMO EXECUTION GATE] Refusing modify_sl for %s: %s", symbol, demo_reason)
                 return False
             result = mt5.order_send(request)
             return result and result.retcode == mt5.TRADE_RETCODE_DONE
@@ -661,8 +664,9 @@ class MT5Gateway:
                 "sl": pos.sl,                      # keep existing SL
                 "tp": round(new_tp, digits),        # update TP only
             }
-            if not getattr(cfg, "EXECUTION_ENABLED", False):
-                logger.warning("[EXECUTION DISABLED] Suppressing TP modification for %s", symbol)
+            demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
+            if not demo_allowed:
+                logger.critical("[DEMO EXECUTION GATE] Refusing modify_tp for %s: %s", symbol, demo_reason)
                 return False
             result = mt5.order_send(request)
             ok = result and result.retcode == mt5.TRADE_RETCODE_DONE

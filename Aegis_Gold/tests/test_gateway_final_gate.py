@@ -82,6 +82,20 @@ class GatewayFinalGateTests(unittest.TestCase):
             self.assertIsNone(result)
             self.assertEqual(fake_mt5.order_send_calls, 0)
 
+    def test_management_orders_require_demo_account_even_if_execution_flag_is_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gateway = self._gateway(Path(tmp) / "safety.sqlite3")
+            gateway.symbols_data = {"XAUUSD": {"digits": 2, "lot_step": 0.01}}
+            gateway._get_filling_mode = lambda symbol: "FOK"
+            fake_mt5 = FakeMT5()
+            with patch.object(gateway_module.cfg, "EXECUTION_ENABLED", True):
+                with patch.object(gateway_module, "mt5", fake_mt5):
+                    self.assertIsNone(gateway.close_position(fake_mt5.position))
+                    self.assertIsNone(gateway.close_partial_position(fake_mt5.position, 0.005))
+                    self.assertFalse(gateway.modify_sl(11, "XAUUSD", 0.9))
+                    self.assertFalse(gateway.modify_tp(11, "XAUUSD", 2.1))
+            self.assertEqual(fake_mt5.order_send_calls, 0)
+
     def test_all_gateway_management_orders_obey_execution_disabled(self):
         with tempfile.TemporaryDirectory() as tmp:
             gateway = self._gateway(Path(tmp) / "safety.sqlite3")
