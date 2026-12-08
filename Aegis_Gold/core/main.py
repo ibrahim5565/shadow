@@ -39,6 +39,7 @@ import json
 from config import settings as cfg
 from modules.mt5_gateway import MT5Gateway
 from modules.entry_paths import ranked_entry_allowed, queued_entry_allowed
+from modules.safety_store import SafetyStore
 from modules.feature_factory import FeatureFactory
 from modules.risk_manager import RiskManager
 from modules.telegram_bot import TelegramBot
@@ -933,6 +934,20 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
             pnl_usd = sum(d.profit for d in deals) + sum(d.commission for d in deals) + sum(d.swap for d in deals)
             duration_sec = max(0.1, float(exit_deal.time - (entry_deal.time if entry_deal else exit_deal.time)))
             exit_reason = exit_deal.comment if exit_deal.comment else "TargetProfit"
+            # Persist broker-confirmed stop-outs by symbol; timestamp is the MT5 UTC epoch.
+            if getattr(exit_deal, "reason", None) == getattr(mt5, "DEAL_REASON_SL", object()):
+                try:
+                    safety_store = SafetyStore(os.path.join(LOG_DIR, "safety.sqlite3"))
+                    safety_store.record_stopout(symbol, timestamp=float(exit_deal.time))
+                    logger.warning(
+                        "[STOPOUT COOLDOWN] Recorded stop-out for %s at UTC epoch %.0f",
+                        symbol, float(exit_deal.time)
+                    )
+                except Exception as safety_exc:
+                    logger.critical(
+                        "[STOPOUT COOLDOWN] Could not persist stop-out for %s: %s",
+                        symbol, safety_exc
+                    )
             
             # Calculate points
             info = mt5.symbol_info(symbol)
