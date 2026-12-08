@@ -390,6 +390,12 @@ class MT5Gateway:
             logger.critical("[ENTRY SAFETY] Preflight failed closed for %s: %s", symbol, exc)
             return EntryGateResult(False, "PREFLIGHT_EXCEPTION")
 
+    def release_entry_reservation(self, symbol: str) -> None:
+        """Release a symbol reservation only after the broker no longer reports its position."""
+        guard = self._entry_guards.get(symbol)
+        if guard is not None:
+            guard.release_symbol_after_close(symbol)
+
     def get_order_metadata(self, result) -> dict | None:
         """Return metadata resolved from the MT5 deal for a successful order."""
         if result is None:
