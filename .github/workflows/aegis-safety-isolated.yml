@@ -27,6 +27,7 @@ jobs:
         run: python -m pip install --upgrade python-dotenv
       - name: Compile modified runtime modules
         working-directory: Aegis_Gold
+        shell: bash
         run: |
           python -m py_compile \
             config/settings.py \
