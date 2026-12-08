@@ -1473,8 +1473,15 @@ async def main_loop():
             for t in (previous_positions - cur_tickets):
                 risk.open_trade_times.pop(t, None)
                 ladder.pop(str(t), None)
-                sym_closed = open_trade_symbols.pop(t, "EURUSD")
+                sym_closed = open_trade_symbols.pop(t, None)
                 risk.clear_dynamic_tp_state(t)
+                if not sym_closed:
+                    logger.error(
+                        "[POSITION MAP] Missing symbol mapping for closed position_id=%s; "
+                        "skipping journal attribution rather than guessing EURUSD.",
+                        t,
+                    )
+                    continue
                 asyncio.create_task(process_closed_trade(t, sym_closed, gateway, risk, ai_supervisor, telegram, loop, executor))
             
             save_ladder(ladder)
@@ -1852,10 +1859,18 @@ async def main_loop():
                         last_latency = latency
                         
                         if result:
+                            order_metadata = gateway.get_order_metadata(result)
+                            position_id = order_metadata.get("position_id") if order_metadata else None
+                            if position_id is None:
+                                logger.critical(
+                                    "[POSITION ID] Successful MT5 order has no deal position_id; "
+                                    "skipping ticket mapping and journal write."
+                                )
+                                continue
                             last_trade_time = time.time()
                             last_trade_time_per_sym[sym] = time.time()
-                            risk.on_trade_open(session, result.order, direction=decision.direction, symbol=sym)
-                            open_trade_symbols[result.order] = sym
+                            risk.on_trade_open(session, position_id, direction=decision.direction, symbol=sym)
+                            open_trade_symbols[position_id] = sym
                             
                             # Save challenger's decision by ticket
                             try:
@@ -1874,14 +1889,14 @@ async def main_loop():
                                                     ticket_data = _json4.load(_tf)
                                             except Exception:
                                                 pass
-                                        ticket_data[str(result.order)] = sym_shadow
+                                        ticket_data[str(position_id)] = sym_shadow
                                         with open(ticket_dec_path, "w") as _tf:
                                             _json4.dump(ticket_data, _tf, indent=2)
                             except Exception as _e:
                                 logger.error(f"Failed to record challenger decision by ticket: {_e}")
                             
                             perf.log_trade_open(
-                                ticket=result.order, symbol=sym, direction=decision.direction,
+                                ticket=position_id, symbol=sym, direction=decision.direction,
                                 entry_price=result.price, sl=decision.sl_points, tp=decision.tp_points,
                                 lot=decision.lot, regime=decision.regime, pattern=decision.pattern,
                                 adx=decision.adx_val, rsi=decision.rsi_val, confidence=decision.confidence,
@@ -1892,12 +1907,14 @@ async def main_loop():
                             telegram.send_trade_open(result, decision, spread, session, symbol=sym, technique=technique)
                             log_trade({
                                 "timestamp":      datetime.now(timezone.utc).isoformat(),
-                                "trade_id":       result.order,
+                                "trade_id":       position_id,
                                 "symbol":         sym,
                                 "mode":           mode,
                                 "session":        session,
                                 "direction":      decision.direction,
                                 "entry_price":    result.price,
+                                "tp_price":       order_metadata["tp_price"],
+                                "sl_price":       order_metadata["sl_price"],
                                 "slippage_pts":   f"{slippage:.1f}",
                                 "lot":            decision.lot,
                                 "spread_at_entry": f"{spread:.0f}",
@@ -1946,10 +1963,18 @@ async def main_loop():
                             last_latency = latency
                             
                             if result:
+                            order_metadata = gateway.get_order_metadata(result)
+                            position_id = order_metadata.get("position_id") if order_metadata else None
+                            if position_id is None:
+                                logger.critical(
+                                    "[POSITION ID] Successful MT5 order has no deal position_id; "
+                                    "skipping ticket mapping and journal write."
+                                )
+                                continue
                                 last_trade_time = time.time()
                                 last_trade_time_per_sym[sym] = time.time()
-                                risk.on_trade_open(session, result.order, direction=decision.direction, symbol=sym)
-                                open_trade_symbols[result.order] = sym
+                                risk.on_trade_open(session, position_id, direction=decision.direction, symbol=sym)
+                                open_trade_symbols[position_id] = sym
                                 
                                 # Save challenger's decision by ticket
                                 try:
@@ -1968,14 +1993,14 @@ async def main_loop():
                                                         ticket_data = _json4.load(_tf)
                                                 except Exception:
                                                     pass
-                                            ticket_data[str(result.order)] = sym_shadow
+                                            ticket_data[str(position_id)] = sym_shadow
                                             with open(ticket_dec_path, "w") as _tf:
                                                 _json4.dump(ticket_data, _tf, indent=2)
                                 except Exception as _e:
                                     logger.error(f"Failed to record challenger decision by ticket: {_e}")
                                 
                                 perf.log_trade_open(
-                                    ticket=result.order, symbol=sym, direction=decision.direction,
+                                    ticket=position_id, symbol=sym, direction=decision.direction,
                                     entry_price=result.price, sl=decision.sl_points, tp=decision.tp_points,
                                     lot=decision.lot, regime=decision.regime, pattern=decision.pattern,
                                     adx=decision.adx_val, rsi=decision.rsi_val, confidence=decision.confidence,
@@ -1986,12 +2011,14 @@ async def main_loop():
                                 telegram.send_trade_open(result, decision, spread, session, symbol=sym, technique=technique)
                                 log_trade({
                                     "timestamp":      datetime.now(timezone.utc).isoformat(),
-                                    "trade_id":       result.order,
+                                    "trade_id":       position_id,
                                     "symbol":         sym,
                                     "mode":           mode,
                                     "session":        session,
                                     "direction":      decision.direction,
                                     "entry_price":    result.price,
+                                "tp_price":       order_metadata["tp_price"],
+                                "sl_price":       order_metadata["sl_price"],
                                     "slippage_pts":   f"{slippage:.1f}",
                                     "lot":            decision.lot,
                                     "spread_at_entry": f"{spread:.0f}",
