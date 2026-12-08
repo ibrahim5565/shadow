@@ -1,9 +1,8 @@
 import ast
 import importlib.util
 import os
+import unittest
 from pathlib import Path
-
-import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -20,26 +19,40 @@ LEGACY_SCRIPTS = (
 )
 
 
-@pytest.mark.parametrize("relative_path", LEGACY_SCRIPTS)
-def test_standalone_legacy_script_import_refuses_by_default(monkeypatch, relative_path):
-    monkeypatch.delenv("AEGIS_ALLOW_LEGACY_EXECUTION", raising=False)
-    path = REPO_ROOT / relative_path
-    name = "legacy_guard_" + path.stem.lower()
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    with pytest.raises(SystemExit):
-        spec.loader.exec_module(module)
+class LegacyExecutionGuardTests(unittest.TestCase):
+    def test_every_standalone_legacy_script_refuses_import_by_default(self):
+        previous = os.environ.pop("AEGIS_ALLOW_LEGACY_EXECUTION", None)
+        try:
+            for relative_path in LEGACY_SCRIPTS:
+                with self.subTest(script=relative_path):
+                    path = REPO_ROOT / relative_path
+                    name = "legacy_guard_" + path.stem.lower()
+                    spec = importlib.util.spec_from_file_location(name, path)
+                    self.assertIsNotNone(spec)
+                    self.assertIsNotNone(spec.loader)
+                    module = importlib.util.module_from_spec(spec)
+                    with self.assertRaises(SystemExit):
+                        spec.loader.exec_module(module)
+        finally:
+            if previous is not None:
+                os.environ["AEGIS_ALLOW_LEGACY_EXECUTION"] = previous
+
+    def test_watchdog_emergency_legacy_order_path_has_default_refuse_guard(self):
+        path = REPO_ROOT / "Aegis_Gold" / "watchdog.py"
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_flatten_all_positions_emergency"
+        )
+        function_source = ast.get_source_segment(source, function)
+        self.assertIn('os.environ.get("AEGIS_ALLOW_LEGACY_EXECUTION") != "1"', function_source)
+        self.assertLess(
+            function_source.index("AEGIS_ALLOW_LEGACY_EXECUTION"),
+            function_source.index("mt5.order_send"),
+        )
 
 
-def test_watchdog_emergency_legacy_order_path_has_default_refuse_guard():
-    path = REPO_ROOT / "Aegis_Gold" / "watchdog.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    function = next(
-        node for node in tree.body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == "_flatten_all_positions_emergency"
-    )
-    source = ast.get_source_segment(path.read_text(encoding="utf-8"), function)
-    assert 'os.environ.get("AEGIS_ALLOW_LEGACY_EXECUTION") != "1"' in source
-    assert source.index("AEGIS_ALLOW_LEGACY_EXECUTION") < source.index("mt5.order_send")
+if __name__ == "__main__":
+    unittest.main()
