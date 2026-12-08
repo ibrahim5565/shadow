@@ -25,6 +25,7 @@ from brain.brain_logger import log_decision
 from brain.smc_engine import analyze_smc
 from brain.regime_switcher import get_strategy_state
 from brain.explainability import build_explanation, save_explanation
+from modules.lot_safety import clamp_lot_override
 
 logger = logging.getLogger("aegis.brain")
 
@@ -89,8 +90,12 @@ def _calc_lot(sym_cfg: dict, risk_mgr) -> float:
     except (TypeError, ValueError):
         logger.critical("[LOT REJECT] Invalid manual lot override: %r", override)
         return 0.0
-    if override > 0.0:
-        return min(override, max_lot)
+    clamped_override = clamp_lot_override(override, max_lot)
+    if clamped_override == 0.0:
+        logger.critical("[LOT REJECT] Invalid manual override or symbol cap: override=%r cap=%r", override, max_lot)
+        return 0.0
+    if clamped_override is not None:
+        return clamped_override
 
     if cfg.DEMO_MODE:
         base_lot = sym_cfg.get("base_lot_demo", 0.01)
