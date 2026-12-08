@@ -38,6 +38,7 @@ BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 import json
 from config import settings as cfg
 from modules.mt5_gateway import MT5Gateway
+from modules.entry_paths import ranked_entry_allowed, queued_entry_allowed
 from modules.feature_factory import FeatureFactory
 from modules.risk_manager import RiskManager
 from modules.telegram_bot import TelegramBot
@@ -1787,7 +1788,9 @@ async def main_loop():
                             "score": score,
                             "spread": spread,
                             "session": session,
-                            "ai_approved": ai_approved
+                            "ai_approved": ai_approved,
+                            # MT5 rates[0] is the forming candle; use the last closed M5 candle.
+                            "candle_id": int(candles_m5[-2]["time"]) if len(candles_m5) > 1 else None
                         })
 
                 # Process ranked candidates
@@ -1809,7 +1812,16 @@ async def main_loop():
                     ai_approved = primary_cand["ai_approved"]
                     
                     # Final entry gate checks
-                    if len(positions) < max_open_trades_limit and check_cooldown() and risk.can_trade(session, symbol=sym, current_equity=equity):
+                    if (
+                        len(positions) < max_open_trades_limit
+                        and check_cooldown()
+                        and risk.can_trade(session, symbol=sym, current_equity=equity)
+                        and ranked_entry_allowed(
+                            gateway, symbol=sym, direction=decision.direction, lot=decision.lot,
+                            tp_points=decision.tp_points, sl_points=decision.sl_points,
+                            safety_context={"candle_id": primary_cand.get("candle_id"), "spread_points": spread}
+                        )[0]
+                    ):
                         telegram.send(f"✅ Executing Ranked Signal – {decision.direction} {sym} @ {session} (Score: {primary_cand['score']} | Conf: {decision.confidence}%)")
                         
                         result, latency, slippage = await loop.run_in_executor(
@@ -1820,6 +1832,7 @@ async def main_loop():
                             decision.lot,
                             decision.tp_points,
                             decision.sl_points,
+                            {"candle_id": primary_cand.get("candle_id"), "spread_points": spread},
                         )
                         last_latency = latency
                         
@@ -1895,7 +1908,14 @@ async def main_loop():
                         session = queued_cand["session"]
                         ai_approved = queued_cand["ai_approved"]
                         
-                        if risk.can_trade(session, symbol=sym, current_equity=equity):
+                        if (
+                            risk.can_trade(session, symbol=sym, current_equity=equity)
+                            and queued_entry_allowed(
+                                gateway, symbol=sym, direction=decision.direction, lot=decision.lot,
+                                tp_points=decision.tp_points, sl_points=decision.sl_points,
+                                safety_context={"candle_id": queued_cand.get("candle_id"), "spread_points": spread}
+                            )[0]
+                        ):
                             telegram.send(f"✅ Executing Queued Signal – {decision.direction} {sym} @ {session} (Score: {queued_cand['score']} | Conf: {decision.confidence}%)")
                             
                             result, latency, slippage = await loop.run_in_executor(
@@ -1906,6 +1926,7 @@ async def main_loop():
                                 decision.lot,
                                 decision.tp_points,
                                 decision.sl_points,
+                                {"candle_id": queued_cand.get("candle_id"), "spread_points": spread},
                             )
                             last_latency = latency
                             
