@@ -45,6 +45,7 @@ class MT5Gateway:
         data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data"))
         self.safety_store = SafetyStore(os.path.join(data_dir, "safety.sqlite3"))
         self._entry_guards: dict[str, EntrySafetyGuard] = {}
+        self._order_metadata: dict[int, dict] = {}
 
     # ── helpers ────────────────────────────────────────────────
 
@@ -385,6 +386,16 @@ class MT5Gateway:
             logger.critical("[ENTRY SAFETY] Preflight failed closed for %s: %s", symbol, exc)
             return EntryGateResult(False, "PREFLIGHT_EXCEPTION")
 
+    def get_order_metadata(self, result) -> dict | None:
+        """Return metadata resolved from the MT5 deal for a successful order."""
+        if result is None:
+            return None
+        try:
+            order_ticket = int(getattr(result, "order", 0))
+            return self._order_metadata.get(order_ticket)
+        except (TypeError, ValueError):
+            return None
+
     def execute_order(
         self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int,
         safety_context: dict | None = None
@@ -401,6 +412,15 @@ class MT5Gateway:
                     symbol, lot, symbol_cap
                 )
                 return None, 0, 0
+            preflight_gate = self._evaluate_entry_safety(
+                symbol, float(lot), sl_pts, safety_context, reserve=False
+            )
+            if not preflight_gate.allowed:
+                logger.critical(
+                    "[FINAL ENTRY GATE] Refusing %s %s: %s",
+                    direction, symbol, preflight_gate.reason
+                )
+                return None, 0, 0
             if not getattr(cfg, "EXECUTION_ENABLED", False):
                 logger.warning("[EXECUTION DISABLED] Refusing order_send for %s", symbol)
                 return None, 0, 0
@@ -409,7 +429,7 @@ class MT5Gateway:
             )
             if not final_gate.allowed:
                 logger.critical(
-                    "[FINAL ENTRY GATE] Refusing %s %s: %s",
+                    "[FINAL ENTRY RESERVATION] Refusing %s %s: %s",
                     direction, symbol, final_gate.reason
                 )
                 return None, 0, 0
@@ -456,6 +476,30 @@ class MT5Gateway:
 
             if result and result.retcode == mt5.TRADE_RETCODE_DONE:
                 slippage = abs(result.price - price) / point if point else 0
+                deal_ticket = int(getattr(result, "deal", 0) or 0)
+                deal_records = mt5.history_deals_get(ticket=deal_ticket) if deal_ticket else None
+                position_id = None
+                if deal_records:
+                    matching_deal = next(
+                        (deal for deal in deal_records if int(getattr(deal, "ticket", 0)) == deal_ticket),
+                        deal_records[0],
+                    )
+                    raw_position_id = getattr(matching_deal, "position_id", None)
+                    if raw_position_id:
+                        position_id = int(raw_position_id)
+                if position_id is None:
+                    logger.critical(
+                        "[POSITION ID] Order %s succeeded but deal %s did not resolve a position_id; "
+                        "journal association must be skipped.",
+                        getattr(result, "order", None), deal_ticket
+                    )
+                else:
+                    self._order_metadata[int(result.order)] = {
+                        "position_id": position_id,
+                        "deal_ticket": deal_ticket,
+                        "sl_price": float(request["sl"]),
+                        "tp_price": float(request["tp"]),
+                    }
                 logger.info(f"ORDER {direction} {symbol} lot={lot} latency={lat:.0f}ms")
                 return result, lat, slippage
             
