@@ -560,6 +560,9 @@ class MT5Gateway:
                 "deviation": 10,
                 "type_filling": self._get_filling_mode(symbol),
             }
+            if not getattr(cfg, "EXECUTION_ENABLED", False):
+                logger.warning("[EXECUTION DISABLED] Suppressing close for %s", symbol)
+                return None
             result = mt5.order_send(request)
             return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
         except Exception as exc:
@@ -598,6 +601,9 @@ class MT5Gateway:
                 "deviation": 10,
                 "type_filling": self._get_filling_mode(symbol),
             }
+            if not getattr(cfg, "EXECUTION_ENABLED", False):
+                logger.warning("[EXECUTION DISABLED] Suppressing partial close for %s", symbol)
+                return None
             result = mt5.order_send(request)
             return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
         except Exception as exc:
@@ -622,6 +628,9 @@ class MT5Gateway:
                 "sl": round(new_sl, digits),
                 "tp": pos.tp,
             }
+            if not getattr(cfg, "EXECUTION_ENABLED", False):
+                logger.warning("[EXECUTION DISABLED] Suppressing SL modification for %s", symbol)
+                return False
             result = mt5.order_send(request)
             return result and result.retcode == mt5.TRADE_RETCODE_DONE
         except Exception:
@@ -647,6 +656,9 @@ class MT5Gateway:
                 "sl": pos.sl,                      # keep existing SL
                 "tp": round(new_tp, digits),        # update TP only
             }
+            if not getattr(cfg, "EXECUTION_ENABLED", False):
+                logger.warning("[EXECUTION DISABLED] Suppressing TP modification for %s", symbol)
+                return False
             result = mt5.order_send(request)
             ok = result and result.retcode == mt5.TRADE_RETCODE_DONE
             if ok:
