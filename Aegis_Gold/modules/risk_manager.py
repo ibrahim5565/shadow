@@ -197,7 +197,15 @@ class RiskManager:
         return self.session_trades.get(session, 0) < limits.get(session, 10)
 
     def daily_trades_ok(self) -> bool:
-        return self.daily_trades < cfg.MAX_DAILY_TRADES
+        """Read the authoritative UTC daily order count from durable SQLite state."""
+        try:
+            from modules.safety_store import SafetyStore
+            data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data"))
+            store = SafetyStore(os.path.join(data_dir, "safety.sqlite3"))
+            return store.daily_order_count() < int(getattr(cfg, "DAILY_ORDER_CAP", 0))
+        except Exception as exc:
+            logger.critical("[DAILY CAP] Durable counter unavailable; blocking entries: %s", exc)
+            return False
 
     # ── LAYER 6: Break-Even Monitor ───────────────────────────
 
@@ -495,6 +503,10 @@ class RiskManager:
         
         # Enforce 45-minute session refresh block
         if session_refresh_active:
+            return False
+
+        # Durable daily order cap is independent of in-memory/session counters.
+        if not self.daily_trades_ok():
             return False
 
         # Enforce Drawdown Protection blocks (drawdown > 4% blocks entries)
