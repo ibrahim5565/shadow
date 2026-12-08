@@ -54,6 +54,17 @@ class SafetyStoreDailyCapTests(unittest.TestCase):
             for invalid in (0, -1, True, 1.5):
                 self.assertFalse(store.reserve_daily_order(invalid))
 
+    def test_stopout_survives_store_restart_and_is_symbol_specific(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "safety.sqlite3"
+            first = SafetyStore(path)
+            first.record_stopout("XAUUSD", timestamp=1000.0)
+            restarted = SafetyStore(path)
+            self.assertEqual(restarted.last_stopout("XAUUSD"), 1000.0)
+            self.assertIsNone(restarted.last_stopout("EURUSD"))
+            self.assertEqual(restarted.cooldown_remaining("XAUUSD", 300, now=1100.0), 200.0)
+            self.assertEqual(restarted.cooldown_remaining("XAUUSD", 300, now=1300.0), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
