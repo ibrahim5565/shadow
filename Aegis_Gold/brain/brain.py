@@ -10,6 +10,7 @@ User Priority: Take every trade >= 50% confidence (50% display = 50% gate = TRAD
 """
 import logging
 import statistics
+import math
 import json
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
