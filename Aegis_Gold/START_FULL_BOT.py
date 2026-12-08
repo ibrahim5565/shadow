@@ -3,6 +3,12 @@
 AEGIS GOLD - FULL BOT SYSTEM
 Starts all components: MT5, Trading Engine, AI, Telegram
 """
+# Archived standalone trading script: refuse execution unless explicitly opted in.
+import os as _aegis_legacy_guard_os
+if _aegis_legacy_guard_os.environ.get("AEGIS_ALLOW_LEGACY_EXECUTION") != "1":
+    raise SystemExit("Legacy standalone execution refused; set AEGIS_ALLOW_LEGACY_EXECUTION=1 only for an explicit isolated test.")
+
+
 import sys
 import os
 import time

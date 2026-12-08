@@ -358,6 +358,12 @@ if __name__ == "__main__":
 
 
 def _flatten_all_positions_emergency():
+    if os.environ.get("AEGIS_ALLOW_LEGACY_EXECUTION") != "1":
+        logger.critical(
+            "[LEGACY EXECUTION REFUSED] Watchdog emergency flatten requires "
+            "AEGIS_ALLOW_LEGACY_EXECUTION=1."
+        )
+        return
     if not getattr(cfg, "EXECUTION_ENABLED", False):
         logger.warning(
             "[EXECUTION DISABLED] Watchdog emergency flatten suppressed; no MT5 order_send allowed."
