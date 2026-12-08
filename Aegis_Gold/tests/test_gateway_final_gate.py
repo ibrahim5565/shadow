@@ -18,14 +18,27 @@ from modules.safety_store import SafetyStore
 
 
 class FakeMT5:
+    ORDER_TYPE_BUY = 0
+    ORDER_TYPE_SELL = 1
+    ORDER_TIME_GTC = 0
+    TRADE_ACTION_DEAL = 1
+    TRADE_ACTION_SLTP = 2
+
     def __init__(self):
         self.order_send_calls = 0
+        self.position = SimpleNamespace(
+            symbol="XAUUSD", ticket=11, volume=0.01, type=self.ORDER_TYPE_BUY,
+            sl=1.0, tp=2.0
+        )
 
     def symbol_info(self, symbol):
         return SimpleNamespace(volume_min=0.01, volume_max=100.0, volume_step=0.01)
 
-    def positions_get(self):
-        return []
+    def symbol_info_tick(self, symbol):
+        return SimpleNamespace(bid=1.0, ask=1.1)
+
+    def positions_get(self, ticket=None):
+        return [self.position] if ticket is not None else []
 
     def order_send(self, request):
         self.order_send_calls += 1
@@ -67,6 +80,19 @@ class GatewayFinalGateTests(unittest.TestCase):
                     {"spread_points": 5.0},
                 )
             self.assertIsNone(result)
+            self.assertEqual(fake_mt5.order_send_calls, 0)
+
+    def test_all_gateway_management_orders_obey_execution_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gateway = self._gateway(Path(tmp) / "safety.sqlite3")
+            gateway.symbols_data = {"XAUUSD": {"digits": 2, "lot_step": 0.01}}
+            gateway._get_filling_mode = lambda symbol: "FOK"
+            fake_mt5 = FakeMT5()
+            with patch.object(gateway_module, "mt5", fake_mt5):
+                self.assertIsNone(gateway.close_position(fake_mt5.position))
+                self.assertIsNone(gateway.close_partial_position(fake_mt5.position, 0.005))
+                self.assertFalse(gateway.modify_sl(11, "XAUUSD", 0.9))
+                self.assertFalse(gateway.modify_tp(11, "XAUUSD", 2.1))
             self.assertEqual(fake_mt5.order_send_calls, 0)
 
 
