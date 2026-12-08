@@ -43,12 +43,9 @@ if not exist ".env" (
 )
 echo  [CFG] .env loaded. OK
 
-:: ── Clean stale locks ─────────────────────────────────────────
-echo  [3/4] Cleaning stale locks...
-if exist "data\bot.lock"      del /f "data\bot.lock"      >nul 2>&1
-if exist "data\watchdog.lock" del /f "data\watchdog.lock" >nul 2>&1
-if exist "data\daemon.lock"   del /f "data\daemon.lock"   >nul 2>&1
-echo  [LOCK] Cleared. OK
+:: ── Lock lifecycle ────────────────────────────────────────────
+echo  [3/4] Process locks are managed atomically by each process.
+echo  [LOCK] Existing lock files are never blindly deleted.
 
 :: ── Create log directories ────────────────────────────────────
 if not exist "logs" mkdir logs
