@@ -5,12 +5,16 @@ Multi-symbol MetaTrader 5 communication. Supports EURUSD + XAUUSD simultaneously
 
 import time
 import logging
+import os
+import math
 from collections import deque
 from datetime import datetime, timezone
 
 import MetaTrader5 as mt5
 
 from config import settings as cfg
+from modules.entry_safety import EntrySafetyConfig, EntrySafetyGuard, EntryGateResult
+from modules.safety_store import SafetyStore
 
 logger = logging.getLogger("aegis.mt5")
 
@@ -36,6 +40,11 @@ class MT5Gateway:
 
         # Telegram callback (set from main.py)
         self._tg_send = None
+
+        # Durable safety state and per-symbol in-process entry reservations.
+        data_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data"))
+        self.safety_store = SafetyStore(os.path.join(data_dir, "safety.sqlite3"))
+        self._entry_guards: dict[str, EntrySafetyGuard] = {}
 
     # ── helpers ────────────────────────────────────────────────
 
@@ -299,9 +308,112 @@ class MT5Gateway:
 
     # ── order execution ────────────────────────────────────────
 
-    def execute_order(self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int):
-        """Execute market order for a specific symbol."""
+    def _entry_guard_for_symbol(self, symbol: str) -> EntrySafetyGuard:
+        symbol_config = cfg.get_symbol_config(symbol)
+        if symbol not in self._entry_guards:
+            self._entry_guards[symbol] = EntrySafetyGuard(EntrySafetyConfig(
+                max_daily_trades=int(getattr(cfg, "DAILY_ORDER_CAP", 0)),
+                min_lot=float(symbol_config.get("min_lot", 0.01)),
+                max_lot=float(symbol_config.get("max_lot", 0.0)),
+                max_spread_to_sl_ratio=float(getattr(cfg, "MAX_SPREAD_TO_SL_RATIO", 0.0)),
+            ))
+        return self._entry_guards[symbol]
+
+    def _evaluate_entry_safety(
+        self, symbol: str, lot: float, sl_pts: int, safety_context: dict,
+        *, reserve: bool
+    ) -> EntryGateResult:
+        if not isinstance(safety_context, dict) or safety_context.get("candle_id") is None:
+            return EntryGateResult(False, "MISSING_CLOSED_CANDLE_ID")
+        if not isinstance(safety_context.get("spread_points"), (int, float)):
+            return EntryGateResult(False, "MISSING_SPREAD_POINTS")
+        info = mt5.symbol_info(symbol)
+        if info is None:
+            return EntryGateResult(False, "BROKER_SYMBOL_INFO_UNAVAILABLE")
+        positions = mt5.positions_get()
+        if positions is None:
+            return EntryGateResult(False, "BROKER_POSITIONS_UNAVAILABLE")
+        open_symbols = {position.symbol for position in positions}
+        symbol_config = cfg.get_symbol_config(symbol)
+        broker_max_lot = float(getattr(info, "volume_max", 0.0))
+        volume_step = float(getattr(info, "volume_step", 0.0))
+        daily_count = self.safety_store.daily_order_count()
+        guard = self._entry_guard_for_symbol(symbol)
+        kwargs = dict(
+            symbol=symbol,
+            candle_id=safety_context["candle_id"],
+            open_position_symbols=open_symbols,
+            daily_trade_count=daily_count,
+            lot=lot,
+            broker_max_lot=broker_max_lot,
+            volume_step=volume_step,
+            spread_points=float(safety_context["spread_points"]),
+            sl_points=float(sl_pts),
+        )
+        if self.safety_store.cooldown_remaining(
+            symbol, int(getattr(cfg, "STOPOUT_COOLDOWN_SEC", 0))
+        ) > 0:
+            return EntryGateResult(False, "STOPOUT_COOLDOWN")
+        if reserve:
+            result = guard.reserve_entry(**kwargs)
+        else:
+            result = guard.validate_entry(**kwargs)
+        if not result.allowed:
+            return result
+        if reserve and not self.safety_store.reserve_daily_order(
+            int(getattr(cfg, "DAILY_ORDER_CAP", 0))
+        ):
+            guard.release_failed_entry(symbol, safety_context["candle_id"])
+            return EntryGateResult(False, "DAILY_TRADE_CAP")
+        return result
+
+    def validate_entry(
+        self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int,
+        safety_context: dict
+    ) -> EntryGateResult:
+        """Non-mutating preflight used by ranked and queued routes."""
         try:
+            symbol_cap = float(cfg.get_symbol_config(symbol).get("max_lot", 0.0))
+            if not math.isfinite(float(lot)) or float(lot) <= 0:
+                return EntryGateResult(False, "INVALID_LOT")
+            if symbol_cap <= 0 or float(lot) > symbol_cap:
+                return EntryGateResult(False, "LOT_ABOVE_SYMBOL_CAP")
+            return self._evaluate_entry_safety(
+                symbol, float(lot), sl_pts, safety_context, reserve=False
+            )
+        except Exception as exc:
+            logger.critical("[ENTRY SAFETY] Preflight failed closed for %s: %s", symbol, exc)
+            return EntryGateResult(False, "PREFLIGHT_EXCEPTION")
+
+    def execute_order(
+        self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int,
+        safety_context: dict | None = None
+    ):
+        """Execute only after the final fail-closed safety gate."""
+        try:
+            symbol_cap = float(cfg.get_symbol_config(symbol).get("max_lot", 0.0))
+            if not math.isfinite(float(lot)) or float(lot) <= 0:
+                logger.critical("[LOT REJECT] %s requested invalid lot=%r", symbol, lot)
+                return None, 0, 0
+            if symbol_cap <= 0 or float(lot) > symbol_cap:
+                logger.critical(
+                    "[LOT REJECT] %s requested lot=%s exceeds per-symbol cap=%s",
+                    symbol, lot, symbol_cap
+                )
+                return None, 0, 0
+            if not getattr(cfg, "EXECUTION_ENABLED", False):
+                logger.warning("[EXECUTION DISABLED] Refusing order_send for %s", symbol)
+                return None, 0, 0
+            final_gate = self._evaluate_entry_safety(
+                symbol, float(lot), sl_pts, safety_context, reserve=True
+            )
+            if not final_gate.allowed:
+                logger.critical(
+                    "[FINAL ENTRY GATE] Refusing %s %s: %s",
+                    direction, symbol, final_gate.reason
+                )
+                return None, 0, 0
+
             tick = mt5.symbol_info_tick(symbol)
             if tick is None or symbol not in self.symbols_data:
                 return None, 0, 0
