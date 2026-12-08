@@ -21,3 +21,10 @@ class PositionIdentityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_journal_close_match_uses_position_id_not_order_id(self):
+        from modules.position_identity import journal_row_matches_position_id
+
+        row = {"trade_id": "501", "position_id": "9001"}
+        self.assertTrue(journal_row_matches_position_id(row, 9001))
+        self.assertFalse(journal_row_matches_position_id(row, 501))

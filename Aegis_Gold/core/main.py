@@ -40,6 +40,7 @@ from config import settings as cfg
 from modules.mt5_gateway import MT5Gateway
 from modules.entry_paths import ranked_entry_allowed, queued_entry_allowed
 from modules.safety_store import SafetyStore
+from modules.position_identity import journal_row_matches_position_id
 from modules.feature_factory import FeatureFactory
 from modules.risk_manager import RiskManager
 from modules.telegram_bot import TelegramBot
@@ -100,6 +101,23 @@ def _ensure_journal():
         with open(JOURNAL_PATH, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(cfg.JOURNAL_COLUMNS)
+    else:
+        # Migrate older journal headers without guessing historical position IDs.
+        try:
+            with open(JOURNAL_PATH, "r", newline="", encoding="utf-8") as source:
+                reader = csv.DictReader(source)
+                old_fields = reader.fieldnames or []
+                if "position_id" not in old_fields:
+                    old_rows = list(reader)
+                    temp_path = JOURNAL_PATH + ".migrate.tmp"
+                    with open(temp_path, "w", newline="", encoding="utf-8") as target:
+                        writer = csv.DictWriter(target, fieldnames=cfg.JOURNAL_COLUMNS, extrasaction="ignore")
+                        writer.writeheader()
+                        writer.writerows(old_rows)
+                    os.replace(temp_path, JOURNAL_PATH)
+        except Exception as exc:
+            logger.critical("Journal position_id migration failed; refusing to rewrite journal: %s", exc)
+            raise
     perf.init_db()
 
 def log_trade(data: dict):
@@ -972,7 +990,7 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
                 reader = csv.DictReader(f)
                 fieldnames = reader.fieldnames
                 for row in reader:
-                    if row.get("trade_id") == str(ticket):
+                    if journal_row_matches_position_id(row, ticket):
                         row["exit_price"] = f"{exit_price:.5f}"
                         row["pnl_points"] = f"{pnl_points:.1f}"
                         row["pnl_usd"] = f"{pnl_usd:.2f}"
@@ -1908,7 +1926,8 @@ async def main_loop():
                             telegram.send_trade_open(result, decision, spread, session, symbol=sym, technique=technique)
                             log_trade({
                                 "timestamp":      datetime.now(timezone.utc).isoformat(),
-                                "trade_id":       position_id,
+                                "trade_id":       int(result.order),
+                                "position_id":    position_id,
                                 "symbol":         sym,
                                 "mode":           mode,
                                 "session":        session,
@@ -2012,7 +2031,8 @@ async def main_loop():
                                 telegram.send_trade_open(result, decision, spread, session, symbol=sym, technique=technique)
                                 log_trade({
                                     "timestamp":      datetime.now(timezone.utc).isoformat(),
-                                    "trade_id":       position_id,
+                                    "trade_id":       int(result.order),
+                                "position_id":    position_id,
                                     "symbol":         sym,
                                     "mode":           mode,
                                     "session":        session,

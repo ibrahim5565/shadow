@@ -292,7 +292,7 @@ SPREAD_ROLLING_WINDOW = 20
 
 # ── JOURNAL COLUMNS ───────────────────────────────────────────
 JOURNAL_COLUMNS = [
-    "timestamp", "trade_id", "symbol", "mode", "session",
+    "timestamp", "trade_id", "position_id", "symbol", "mode", "session",
     "direction", "entry_price", "exit_price", "slippage_pts",
     "lot", "tp_price", "sl_price",
     "exit_reason", "pnl_points", "pnl_usd",

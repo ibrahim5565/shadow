@@ -19,3 +19,10 @@ def position_id_from_deal(deal_ticket: int, deals) -> int | None:
         if ticket == expected_ticket and position_id > 0:
             return position_id
     return None
+
+
+def journal_row_matches_position_id(row: dict, position_id: int) -> bool:
+    """Match a close event only to the explicit position_id journal column."""
+    if not isinstance(row, dict) or position_id is None:
+        return False
+    return str(row.get("position_id") or "") == str(position_id)
