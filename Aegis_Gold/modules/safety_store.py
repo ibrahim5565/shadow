@@ -1,0 +1,71 @@
+"""Durable, process-safe safety counters for Aegis.
+
+This module is deliberately independent of MT5 so its persistence semantics can
+be tested on every platform. All day boundaries are UTC.
+"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+class SafetyStore:
+    def __init__(self, database_path: str | Path):
+        self.database_path = str(database_path)
+        Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as connection:
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS daily_order_counts (
+                    utc_day TEXT PRIMARY KEY,
+                    order_count INTEGER NOT NULL CHECK(order_count >= 0)
+                )"""
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.database_path, timeout=15, isolation_level=None)
+        connection.execute("PRAGMA busy_timeout=15000")
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=FULL")
+        return connection
+
+    @staticmethod
+    def utc_day(timestamp: float | None = None) -> str:
+        moment = datetime.now(timezone.utc) if timestamp is None else datetime.fromtimestamp(
+            timestamp, timezone.utc
+        )
+        return moment.date().isoformat()
+
+    def daily_order_count(self, timestamp: float | None = None) -> int:
+        day = self.utc_day(timestamp)
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT order_count FROM daily_order_counts WHERE utc_day = ?", (day,)
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def reserve_daily_order(self, cap: int, timestamp: float | None = None) -> bool:
+        """Atomically consume one order slot; fail closed for invalid caps or DB errors."""
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+            return False
+        day = self.utc_day(timestamp)
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT order_count FROM daily_order_counts WHERE utc_day = ?", (day,)
+                ).fetchone()
+                current = int(row[0]) if row else 0
+                if current >= cap:
+                    connection.execute("ROLLBACK")
+                    return False
+                connection.execute(
+                    """INSERT INTO daily_order_counts (utc_day, order_count)
+                       VALUES (?, 1)
+                       ON CONFLICT(utc_day) DO UPDATE SET order_count = order_count + 1""",
+                    (day,),
+                )
+                connection.execute("COMMIT")
+            return True
+        except sqlite3.Error:
+            return False
