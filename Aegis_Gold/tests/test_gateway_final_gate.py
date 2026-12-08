@@ -22,7 +22,7 @@ class FakeMT5:
         self.order_send_calls = 0
 
     def symbol_info(self, symbol):
-        return SimpleNamespace(volume_max=100.0, volume_step=0.01)
+        return SimpleNamespace(volume_min=0.01, volume_max=100.0, volume_step=0.01)
 
     def positions_get(self):
         return []
