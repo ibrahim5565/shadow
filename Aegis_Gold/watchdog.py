@@ -19,6 +19,7 @@ from datetime import datetime
 import requests
 import psutil
 from dotenv import load_dotenv
+from config import settings as cfg
 
 # ── Path setup ─────────────────────────────────────────────────
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -357,6 +358,11 @@ if __name__ == "__main__":
 
 
 def _flatten_all_positions_emergency():
+    if not getattr(cfg, "EXECUTION_ENABLED", False):
+        logger.warning(
+            "[EXECUTION DISABLED] Watchdog emergency flatten suppressed; no MT5 order_send allowed."
+        )
+        return
     """Emergency flatten: connects to MT5 and closes all open positions on XAUUSD/EURUSD."""
     logger.critical("[WATCHDOG] Emergency flatten sequence triggered!")
     try:
