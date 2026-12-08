@@ -16,6 +16,7 @@ from config import settings as cfg
 from modules.entry_safety import EntrySafetyConfig, EntrySafetyGuard, EntryGateResult
 from modules.safety_store import SafetyStore
 from modules.lot_safety import validate_order_lot
+from modules.position_identity import position_id_from_deal
 
 logger = logging.getLogger("aegis.mt5")
 
@@ -487,15 +488,7 @@ class MT5Gateway:
                 slippage = abs(result.price - price) / point if point else 0
                 deal_ticket = int(getattr(result, "deal", 0) or 0)
                 deal_records = mt5.history_deals_get(ticket=deal_ticket) if deal_ticket else None
-                position_id = None
-                if deal_records:
-                    matching_deal = next(
-                        (deal for deal in deal_records if int(getattr(deal, "ticket", 0)) == deal_ticket),
-                        None,
-                    )
-                    raw_position_id = getattr(matching_deal, "position_id", None) if matching_deal else None
-                    if raw_position_id:
-                        position_id = int(raw_position_id)
+                position_id = position_id_from_deal(deal_ticket, deal_records)
                 if position_id is None:
                     logger.critical(
                         "[POSITION ID] Order %s succeeded but deal %s did not resolve a position_id; "
