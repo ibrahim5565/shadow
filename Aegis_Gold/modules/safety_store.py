@@ -54,7 +54,7 @@ class SafetyStore:
 
     def daily_order_count(self, timestamp: float | None = None) -> int:
         day = self.utc_day(timestamp)
-        with self._connect() as connection:
+        with self._session() as connection:
             row = connection.execute(
                 "SELECT order_count FROM daily_order_counts WHERE utc_day = ?", (day,)
             ).fetchone()
@@ -66,7 +66,7 @@ class SafetyStore:
             return False
         day = self.utc_day(timestamp)
         try:
-            with self._connect() as connection:
+            with self._session() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 row = connection.execute(
                     "SELECT order_count FROM daily_order_counts WHERE utc_day = ?", (day,)
