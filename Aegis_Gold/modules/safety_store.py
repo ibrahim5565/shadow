@@ -22,6 +22,12 @@ class SafetyStore:
                     order_count INTEGER NOT NULL CHECK(order_count >= 0)
                 )"""
             )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS symbol_stopouts (
+                    symbol TEXT PRIMARY KEY,
+                    stopped_at_utc REAL NOT NULL
+                )"""
+            )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.database_path, timeout=15, isolation_level=None)
@@ -78,3 +84,38 @@ class SafetyStore:
             return True
         except sqlite3.Error:
             return False
+
+    def record_stopout(self, symbol: str, timestamp: float | None = None) -> None:
+        """Persist the most recent stop-out time for a symbol (UTC epoch seconds)."""
+        if not symbol:
+            raise ValueError("symbol is required")
+        stopped_at = datetime.now(timezone.utc).timestamp() if timestamp is None else float(timestamp)
+        if stopped_at < 0:
+            raise ValueError("stop-out timestamp must be non-negative")
+        with self._session() as connection:
+            connection.execute(
+                """INSERT INTO symbol_stopouts (symbol, stopped_at_utc)
+                   VALUES (?, ?)
+                   ON CONFLICT(symbol) DO UPDATE SET stopped_at_utc = excluded.stopped_at_utc""",
+                (symbol, stopped_at),
+            )
+
+    def last_stopout(self, symbol: str) -> float | None:
+        if not symbol:
+            return None
+        with self._session() as connection:
+            row = connection.execute(
+                "SELECT stopped_at_utc FROM symbol_stopouts WHERE symbol = ?", (symbol,)
+            ).fetchone()
+        return float(row[0]) if row else None
+
+    def cooldown_remaining(
+        self, symbol: str, cooldown_seconds: int, now: float | None = None
+    ) -> float:
+        if isinstance(cooldown_seconds, bool) or cooldown_seconds < 0:
+            raise ValueError("cooldown_seconds must be non-negative")
+        stopped_at = self.last_stopout(symbol)
+        if stopped_at is None:
+            return 0.0
+        current = datetime.now(timezone.utc).timestamp() if now is None else float(now)
+        return max(0.0, float(cooldown_seconds) - max(0.0, current - stopped_at))
