@@ -491,9 +491,9 @@ class MT5Gateway:
                 if deal_records:
                     matching_deal = next(
                         (deal for deal in deal_records if int(getattr(deal, "ticket", 0)) == deal_ticket),
-                        deal_records[0],
+                        None,
                     )
-                    raw_position_id = getattr(matching_deal, "position_id", None)
+                    raw_position_id = getattr(matching_deal, "position_id", None) if matching_deal else None
                     if raw_position_id:
                         position_id = int(raw_position_id)
                 if position_id is None:
