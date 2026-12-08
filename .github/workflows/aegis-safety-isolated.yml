@@ -37,6 +37,7 @@ jobs:
             modules/instance_lock.py \
             modules/lot_safety.py \
             modules/mt5_gateway.py \
+            modules/position_identity.py \
             modules/risk_manager.py \
             modules/safety_store.py \
             brain/brain.py \
@@ -52,6 +53,7 @@ jobs:
             test_safety_store.py \
             test_instance_lock.py \
             test_lot_safety.py \
+            test_position_identity.py \
             test_gateway_final_gate.py
           do
             python -m unittest discover -s tests -p "$test_file" -v
