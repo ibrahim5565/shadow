@@ -55,6 +55,11 @@ class EntrySafetyGuard:
         self._reserved_symbols: set[str] = set()
         self._lock = Lock()
 
+    def validate_entry(self, **kwargs) -> EntryGateResult:
+        """Run the complete policy without mutating this guard's reservations."""
+        probe = EntrySafetyGuard(self.config)
+        return probe.reserve_entry(**kwargs)
+
     def reserve_entry(
         self,
         *,
