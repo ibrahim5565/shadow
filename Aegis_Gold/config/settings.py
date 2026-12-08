@@ -12,7 +12,7 @@ EXECUTION_ENABLED = False
 DAILY_ORDER_CAP = 10
 MAX_SPREAD_TO_SL_RATIO = 0.20
 STOPOUT_COOLDOWN_SEC = 300
-NEWS_GATE_ENABLED = True
+NEWS_GATE_ENABLED = False  # Current Forex Factory filter is fail-open and not wired into the entry gate.
 
 # ── MT5 CONNECTION CONFIGURATION ────────────────────────────────
 # Credentials read from .env (never hardcode in source)
