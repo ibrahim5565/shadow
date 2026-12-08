@@ -338,7 +338,10 @@ class MT5Gateway:
         open_symbols = {position.symbol for position in positions}
         symbol_config = cfg.get_symbol_config(symbol)
         broker_max_lot = float(getattr(info, "volume_max", 0.0))
+        broker_min_lot = float(getattr(info, "volume_min", 0.0))
         volume_step = float(getattr(info, "volume_step", 0.0))
+        if not math.isfinite(broker_min_lot) or broker_min_lot <= 0 or float(lot) < broker_min_lot:
+            return EntryGateResult(False, "LOT_BELOW_OR_INVALID_BROKER_MIN")
         daily_count = self.safety_store.daily_order_count()
         guard = self._entry_guard_for_symbol(symbol)
         kwargs = dict(
@@ -423,16 +426,6 @@ class MT5Gateway:
             if not getattr(cfg, "EXECUTION_ENABLED", False):
                 logger.warning("[EXECUTION DISABLED] Refusing order_send for %s", symbol)
                 return None, 0, 0
-            final_gate = self._evaluate_entry_safety(
-                symbol, float(lot), sl_pts, safety_context, reserve=True
-            )
-            if not final_gate.allowed:
-                logger.critical(
-                    "[FINAL ENTRY RESERVATION] Refusing %s %s: %s",
-                    direction, symbol, final_gate.reason
-                )
-                return None, 0, 0
-
             tick = mt5.symbol_info_tick(symbol)
             if tick is None or symbol not in self.symbols_data:
                 return None, 0, 0
@@ -469,6 +462,17 @@ class MT5Gateway:
                 "type_time": mt5.ORDER_TIME_GTC,
             }
 
+            # Reserve atomically immediately before the broker dispatch.
+            final_gate = self._evaluate_entry_safety(
+                symbol, float(lot), sl_pts, safety_context, reserve=True
+            )
+            if not final_gate.allowed:
+                logger.critical(
+                    "[FINAL ENTRY RESERVATION] Refusing %s %s: %s",
+                    direction, symbol, final_gate.reason
+                )
+                return None, 0, 0
+
             t0 = time.perf_counter()
             result = mt5.order_send(request)
             lat = (time.perf_counter() - t0) * 1000
@@ -502,6 +506,10 @@ class MT5Gateway:
                 logger.info(f"ORDER {direction} {symbol} lot={lot} latency={lat:.0f}ms")
                 return result, lat, slippage
             
+            if result is not None and isinstance(safety_context, dict):
+                self._entry_guard_for_symbol(symbol).release_failed_entry(
+                    symbol, safety_context.get("candle_id")
+                )
             err = result.comment if result else mt5.last_error()
             self._track_error(f"exec_{symbol}", f"Failed: {err}")
             return None, lat, 0
