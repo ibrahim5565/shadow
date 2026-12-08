@@ -2125,12 +2125,14 @@ def main():
     logger.info("[STARTUP] PID=%s GIT_SHA=%s", os.getpid(), git_sha)
     logger.warning(
         "[SAFETY LIMITS] daily_order_cap=%s spread_to_sl_ratio=%s stopout_cooldown_sec=%s "
-        "max_lot_by_symbol=%s news_gate_enabled=%s news_blackout_minutes=%s execution_enabled=%s",
+        "max_lot_by_symbol=%s news_gate_enabled=%s news_gate_state=%s "
+        "news_blackout_minutes=%s execution_enabled=%s",
         getattr(cfg, "DAILY_ORDER_CAP", "UNCONFIGURED"),
         getattr(cfg, "MAX_SPREAD_TO_SL_RATIO", "UNCONFIGURED"),
         getattr(cfg, "STOPOUT_COOLDOWN_SEC", "UNCONFIGURED"),
         {symbol: values.get("max_lot") for symbol, values in cfg.SYMBOLS_CONFIG.items()},
         getattr(cfg, "NEWS_GATE_ENABLED", "UNCONFIGURED"),
+        "ENABLED" if getattr(cfg, "NEWS_GATE_ENABLED", False) else "DISABLED_FAIL_OPEN_FILTER_NOT_INTEGRATED",
         getattr(cfg, "NEWS_BLACKOUT_MINUTES", "UNCONFIGURED"),
         getattr(cfg, "EXECUTION_ENABLED", False),
     )
