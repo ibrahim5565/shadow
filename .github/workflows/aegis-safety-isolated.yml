@@ -82,6 +82,7 @@ jobs:
           # Do not import PR #5's unrelated test-only news-calendar monkeypatch.
           python -c "from pathlib import Path; Path('Aegis_Gold/tests/conftest.py').unlink(missing_ok=True)"
           python -c "from pathlib import Path; p=Path('Aegis_Gold/tests/test_pattern_engine_consensus.py'); s=p.read_text(encoding='utf-8'); marker='from brain.unified_brain import run_pattern_consensus'; s=s.replace(marker, 'import pytest\\npytest.importorskip(\\\"torch\\\", reason=\\\"pattern consensus tests require PyTorch\\\")\\n\\n'+marker); p.write_text(s, encoding='utf-8')"
+          python -c "from pathlib import Path; p=Path('Aegis_Gold/tests/test_no_confidence_trade_gate.py'); s=p.read_text(encoding='utf-8'); marker='from brain.unified_brain import PatternDecision'; s=s.replace(marker, 'import pytest\\npytest.importorskip(\\\"torch\\\", reason=\\\"unified brain tests require PyTorch\\\")\\n\\n'+marker); p.write_text(s, encoding='utf-8')"
       - name: Run complete test suite (optional MT5 and PyTorch tests use pytest.importorskip)
         shell: bash
         env:
