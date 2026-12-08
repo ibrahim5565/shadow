@@ -408,6 +408,17 @@ class MT5Gateway:
         except (TypeError, ValueError):
             return None
 
+    def _execution_permitted(self, symbol: str) -> bool:
+        """Central fail-closed permission check for every gateway order_send call."""
+        if not cfg.EXECUTION_ENABLED:
+            logger.warning("[EXECUTION DISABLED] Refusing order action for %s", symbol)
+            return False
+        allowed, reason = demo_execution_permission(mt5, cfg, symbol)
+        if not allowed:
+            logger.critical("[DEMO EXECUTION GATE] Refusing order action for %s: %s", symbol, reason)
+            return False
+        return True
+
     def execute_order(
         self, symbol: str, direction: str, lot: float, tp_pts: int, sl_pts: int,
         safety_context: dict | None = None
@@ -431,15 +442,7 @@ class MT5Gateway:
                     direction, symbol, preflight_gate.reason
                 )
                 return None, 0, 0
-            if not getattr(cfg, "EXECUTION_ENABLED", False):
-                logger.warning("[EXECUTION DISABLED] Refusing order_send for %s", symbol)
-                return None, 0, 0
-            demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
-            if not demo_allowed:
-                logger.critical(
-                    "[DEMO EXECUTION GATE] Refusing order_send for %s: %s",
-                    symbol, demo_reason
-                )
+            if not self._execution_permitted(symbol):
                 return None, 0, 0
             tick = mt5.symbol_info_tick(symbol)
             if tick is None or symbol not in self.symbols_data:
@@ -568,9 +571,7 @@ class MT5Gateway:
                 "deviation": 10,
                 "type_filling": self._get_filling_mode(symbol),
             }
-            demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
-            if not demo_allowed:
-                logger.critical("[DEMO EXECUTION GATE] Refusing close_position for %s: %s", symbol, demo_reason)
+            if not self._execution_permitted(symbol):
                 return None
             result = mt5.order_send(request)
             return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
@@ -610,9 +611,7 @@ class MT5Gateway:
                 "deviation": 10,
                 "type_filling": self._get_filling_mode(symbol),
             }
-            demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
-            if not demo_allowed:
-                logger.critical("[DEMO EXECUTION GATE] Refusing close_partial_position for %s: %s", symbol, demo_reason)
+            if not self._execution_permitted(symbol):
                 return None
             result = mt5.order_send(request)
             return result if (result and result.retcode == mt5.TRADE_RETCODE_DONE) else None
@@ -638,9 +637,7 @@ class MT5Gateway:
                 "sl": round(new_sl, digits),
                 "tp": pos.tp,
             }
-            demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
-            if not demo_allowed:
-                logger.critical("[DEMO EXECUTION GATE] Refusing modify_sl for %s: %s", symbol, demo_reason)
+            if not self._execution_permitted(symbol):
                 return False
             result = mt5.order_send(request)
             return result and result.retcode == mt5.TRADE_RETCODE_DONE
@@ -667,9 +664,7 @@ class MT5Gateway:
                 "sl": pos.sl,                      # keep existing SL
                 "tp": round(new_tp, digits),        # update TP only
             }
-            demo_allowed, demo_reason = demo_execution_permission(mt5, cfg, symbol)
-            if not demo_allowed:
-                logger.critical("[DEMO EXECUTION GATE] Refusing modify_tp for %s: %s", symbol, demo_reason)
+            if not self._execution_permitted(symbol):
                 return False
             result = mt5.order_send(request)
             ok = result and result.retcode == mt5.TRADE_RETCODE_DONE
