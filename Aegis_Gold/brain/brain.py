@@ -69,32 +69,41 @@ def _build_thought(step: str, detail: str, passed: bool) -> str:
 
 def _calc_lot(sym_cfg: dict, risk_mgr) -> float:
     """
-    Returns the correct lot size for this symbol and mode.
-    Manual override > config > adaptive learning.
+    Return a symbol-bounded lot size. Manual overrides are subject to the
+    same per-symbol cap as the normal sizing path.
     """
-    # Manual override takes priority
-    if getattr(risk_mgr, "lot_override", 0.0) > 0.0:
-        return risk_mgr.lot_override
+    try:
+        max_lot = float(sym_cfg.get("max_lot", 0.0))
+    except (TypeError, ValueError):
+        logger.critical("[LOT REJECT] Invalid per-symbol max_lot configuration: %r", sym_cfg.get("max_lot"))
+        return 0.0
+    if not math.isfinite(max_lot) or max_lot <= 0:
+        logger.critical("[LOT REJECT] Non-positive or non-finite per-symbol max_lot: %r", max_lot)
+        return 0.0
 
-    # Use config values
+    # Manual override remains higher priority, but can never bypass symbol cap.
+    override = getattr(risk_mgr, "lot_override", 0.0)
+    try:
+        override = float(override)
+    except (TypeError, ValueError):
+        logger.critical("[LOT REJECT] Invalid manual lot override: %r", override)
+        return 0.0
+    if override > 0.0:
+        return min(override, max_lot)
+
     if cfg.DEMO_MODE:
         base_lot = sym_cfg.get("base_lot_demo", 0.01)
     else:
         base_lot = sym_cfg.get("base_lot_live", 0.01)
 
-    max_lot = sym_cfg.get("max_lot", 0.01)
-
-    # Apply adaptive learning (only reduces, never increases)
     try:
-        adaptive       = AdaptiveLearning()
+        adaptive = AdaptiveLearning()
         lot_multiplier = adaptive.get_adaptations().get("lot_multiplier", 1.0)
     except Exception:
         lot_multiplier = 1.0
 
-    lot = base_lot * lot_multiplier
-    lot = max(0.01, min(max_lot, round(lot, 2)))
-
-    return lot
+    lot = float(base_lot) * float(lot_multiplier)
+    return max(0.01, min(max_lot, round(lot, 2)))
 
 
 # ─────────────────────────────────────────────────────────────
