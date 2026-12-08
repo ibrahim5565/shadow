@@ -1963,14 +1963,14 @@ async def main_loop():
                             last_latency = latency
                             
                             if result:
-                            order_metadata = gateway.get_order_metadata(result)
-                            position_id = order_metadata.get("position_id") if order_metadata else None
-                            if position_id is None:
-                                logger.critical(
-                                    "[POSITION ID] Successful MT5 order has no deal position_id; "
-                                    "skipping ticket mapping and journal write."
-                                )
-                                continue
+                                order_metadata = gateway.get_order_metadata(result)
+                                position_id = order_metadata.get("position_id") if order_metadata else None
+                                if position_id is None:
+                                    logger.critical(
+                                        "[POSITION ID] Successful MT5 order has no deal position_id; "
+                                        "skipping ticket mapping and journal write."
+                                    )
+                                    continue
                                 last_trade_time = time.time()
                                 last_trade_time_per_sym[sym] = time.time()
                                 risk.on_trade_open(session, position_id, direction=decision.direction, symbol=sym)
