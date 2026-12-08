@@ -1528,7 +1528,7 @@ async def main_loop():
                 # Reset queues, counters, statistics, and caches
                 position_supervisor.signal_queue.clear()
                 risk.session_trades = {k: 0 for k in risk.session_trades}
-                risk.daily_trades = 0
+                # Daily order cap is durable in SQLite; never reset it on session refresh.
                 
                 session_start_time = time.time()
                 session_refresh_active = False
