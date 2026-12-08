@@ -34,7 +34,7 @@ class SingleInstanceLock:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             handle.seek(0)
             handle.truncate()
-            handle.write(f"{os.getpid()}\\n")
+            handle.write(f"{os.getpid()}\n")
             handle.flush()
             os.fsync(handle.fileno())
             self._file = handle
