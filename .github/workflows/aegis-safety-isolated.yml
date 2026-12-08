@@ -1,0 +1,38 @@
+name: Aegis isolated safety tests
+
+on:
+  push:
+    branches:
+      - audit/isolated-entry-safety-guards-2026-12-07
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  safety-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out isolated branch
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependency
+        run: python -m pip install --upgrade python-dotenv
+      - name: Run isolated safety tests
+        working-directory: Aegis_Gold
+        shell: bash
+        run: |
+          set -euo pipefail
+          for test_file in \
+            test_entry_safety.py \
+            test_entry_paths.py \
+            test_safety_store.py \
+            test_instance_lock.py \
+            test_lot_safety.py \
+            test_gateway_final_gate.py
+          do
+            python -m unittest discover -s tests -p "$test_file" -v
+          done
