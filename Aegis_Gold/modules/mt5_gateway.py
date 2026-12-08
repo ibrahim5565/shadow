@@ -15,6 +15,7 @@ import MetaTrader5 as mt5
 from config import settings as cfg
 from modules.entry_safety import EntrySafetyConfig, EntrySafetyGuard, EntryGateResult
 from modules.safety_store import SafetyStore
+from modules.lot_safety import validate_order_lot
 
 logger = logging.getLogger("aegis.mt5")
 
@@ -403,13 +404,11 @@ class MT5Gateway:
         """Execute only after the final fail-closed safety gate."""
         try:
             symbol_cap = float(cfg.get_symbol_config(symbol).get("max_lot", 0.0))
-            if not math.isfinite(float(lot)) or float(lot) <= 0:
-                logger.critical("[LOT REJECT] %s requested invalid lot=%r", symbol, lot)
-                return None, 0, 0
-            if symbol_cap <= 0 or float(lot) > symbol_cap:
+            lot_valid, lot_reason = validate_order_lot(lot, symbol_cap)
+            if not lot_valid:
                 logger.critical(
-                    "[LOT REJECT] %s requested lot=%s exceeds per-symbol cap=%s",
-                    symbol, lot, symbol_cap
+                    "[LOT REJECT] %s requested lot=%r symbol_cap=%s reason=%s",
+                    symbol, lot, symbol_cap, lot_reason
                 )
                 return None, 0, 0
             preflight_gate = self._evaluate_entry_safety(
