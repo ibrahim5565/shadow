@@ -216,6 +216,7 @@ class TestPatternOnlyEntry(unittest.TestCase):
         mock_risk_mgr = Mock()
         mock_risk_mgr.lot_override = 0.0  # Fix Mock comparison issue
         mock_risk_mgr.consecutive_losses = 0
+        mock_risk_mgr.daily_trades_ok = Mock(return_value=True)
         mock_risk_mgr.can_trade = Mock(return_value=True)
         mock_risk_mgr.is_daily_loss_limit_reached = Mock(return_value=False)
         mock_risk_mgr.calculate_lot_size = Mock(return_value=0.01)
@@ -274,6 +275,7 @@ class TestPatternOnlyEntry(unittest.TestCase):
         mock_risk_mgr = Mock()
         mock_risk_mgr.lot_override = 0.0  # Fix Mock comparison issue
         mock_risk_mgr.consecutive_losses = 0
+        mock_risk_mgr.daily_trades_ok = Mock(return_value=True)
         mock_risk_mgr.can_trade = Mock(return_value=True)
         mock_risk_mgr.is_daily_loss_limit_reached = Mock(return_value=False)
         mock_risk_mgr.calculate_lot_size = Mock(return_value=0.01)

@@ -55,6 +55,8 @@ class TestAllFourBugFixes(unittest.TestCase):
     def setUp(self):
         self.gateway = MockGateway()
         self.risk_mgr = RiskManager(self.gateway)
+        # The daily-loss guard requires an explicit starting-equity baseline.
+        self.risk_mgr.init_daily(10000.0)
 
     # ── ISSUE 1 VERIFICATION ──────────────────────────────────────
     def test_issue1_synthetic_bearish_market_generates_sell(self):
