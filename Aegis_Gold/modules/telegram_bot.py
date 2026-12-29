@@ -528,42 +528,60 @@ class TelegramBot:
         )
 
     def _cmd_start_bot(self, args):
-        if self.on_resume:
-            self.on_resume()
-        self.send("▶️ Aegis-Gold Brain: Trading ENABLED.")
+        if not self.on_resume:
+            self.send("Resume was not confirmed: engine resume handler is unavailable. Order execution remains HARD-DISABLED.")
+            return
+        try:
+            resumed = self.on_resume()
+        except Exception as exc:
+            logger.error("Telegram resume failed: %s", exc)
+            resumed = False
+        if resumed is False:
+            self.send("Resume was not confirmed by the engine. Order execution remains HARD-DISABLED.")
+            return
+        self.send("Engine resume acknowledged. Order execution remains HARD-DISABLED; no orders can be opened.")
+
+    def _format_close_result(self, result):
+        if not isinstance(result, dict):
+            return "Close status unverified; check remaining positions directly in MT5."
+        requested = int(result.get("requested", 0) or 0)
+        accepted = int(result.get("accepted", 0) or 0)
+        remaining = result.get("remaining")
+        verified = result.get("verified") is True
+        message = f"Close requests accepted: {accepted}/{requested}."
+        if verified and remaining == 0:
+            return message + " Broker confirms no Aegis positions remain."
+        if isinstance(remaining, int):
+            return message + f" Broker reports {remaining} position(s) remaining; verify remaining positions in MT5."
+        return message + " Closure is not verified; verify remaining positions in MT5."
 
     def _cmd_stop_bot(self, args):
         if self.on_pause:
             self.on_pause()
-        self.send("⏸ Aegis-Gold Brain: Trading DISABLED.")
+        self.send("⏸️ Pause request sent to the engine. Order execution remains HARD-DISABLED.")
 
     def _cmd_kill_switch(self, args):
-        if self.on_close_all:
-            self.on_close_all()
+        close_result = self.on_close_all() if self.on_close_all else None
         if self.on_stop_today:
             self.on_stop_today()
-        self.send("🚨 KILL SWITCH ACTIVATED.\n- All positions closed.\n- Trading stopped for today.")
+        self.send("🚨 KILL SWITCH ACTIVATED. Trading stop requested for today.\n" + self._format_close_result(close_result))
 
     def _cmd_close_all(self, args):
-        if self.on_close_all:
-            self.on_close_all()
-        self.send("🗑️ Closing all open positions...")
+        close_result = self.on_close_all() if self.on_close_all else None
+        self.send("🗑️ " + self._format_close_result(close_result))
 
     def _cmd_stop_today(self, args):
         if self.on_stop_today:
             self.on_stop_today()
-        self.send("⏹️ Bot stopped for today. No new trades will be opened.")
+        self.send("⏹️ Stop-for-today request sent. No new entries should be opened.")
 
     def _cmd_stop(self, args):
         if self.on_stop_today:
             self.on_stop_today()
-        self.send("⏹️ Trading stopped/paused for today. No new trades will be opened.")
+        self.send("⏹️ Stop-for-today request sent. No new entries should be opened.")
 
     def _cmd_restart(self, args):
-        self.send("🔄 Initiating clean restart via Watchdog daemon...")
-        import sys
-        time.sleep(1)
-        sys.exit(-999)
+        self.send("Automatic restart is disabled from Telegram. Restart Aegis manually after confirming the process is stopped.")
 
     def _cmd_health(self, args):
         if self.on_health:
