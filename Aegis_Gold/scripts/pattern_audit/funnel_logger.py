@@ -186,8 +186,17 @@ class FunnelLogger:
             
             # Create mock risk_mgr with consecutive_losses
             class MockRiskMgr:
+                """Minimal complete risk fixture; simulated limits run at the next gate."""
                 def __init__(self, consec_losses):
                     self.consecutive_losses = consec_losses
+
+                @staticmethod
+                def is_daily_loss_limit_reached(current_equity):
+                    return False
+
+                @staticmethod
+                def daily_trades_ok():
+                    return True
             
             mock_risk = MockRiskMgr(simulated_state.consecutive_losses)
             
