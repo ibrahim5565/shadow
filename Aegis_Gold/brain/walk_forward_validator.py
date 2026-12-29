@@ -10,29 +10,50 @@ class PurgedWalkForwardCV:
     due to overlapping labels or features.
     """
     def __init__(self, n_splits: int = 5, embargo_pct: float = 0.05):
+        if isinstance(n_splits, bool) or not isinstance(n_splits, int) or n_splits < 1:
+            raise ValueError("n_splits must be a positive integer")
+        if isinstance(embargo_pct, bool) or not isinstance(embargo_pct, (int, float)):
+            raise ValueError("embargo_pct must be a finite number in [0, 1)")
+        if not math.isfinite(float(embargo_pct)) or not 0 <= float(embargo_pct) < 1:
+            raise ValueError("embargo_pct must be a finite number in [0, 1)")
         self.n_splits = n_splits
-        self.embargo_pct = embargo_pct
+        self.embargo_pct = float(embargo_pct)
 
     def split(self, X: np.ndarray, y: np.ndarray, times: List[float]) -> List[Tuple[np.ndarray, np.ndarray]]:
-        n_samples = len(X)
+        """Return chronological expanding-window splits after validating input alignment."""
+        try:
+            n_samples = len(X)
+            y_len = len(y)
+            time_values = np.asarray(times, dtype=float)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("X, y and times must be sized numeric sequences") from exc
+
+        if n_samples == 0 or y_len != n_samples:
+            raise ValueError("X and y must contain the same non-zero number of samples")
+        if time_values.ndim != 1 or len(time_values) != n_samples:
+            raise ValueError("times must be a one-dimensional sequence aligned with X and y")
+        if not np.all(np.isfinite(time_values)):
+            raise ValueError("timestamps must all be finite")
+        if np.any(np.diff(time_values) <= 0):
+            raise ValueError("timestamps must be strictly increasing")
+
+        step = n_samples // (self.n_splits + 1)
+        if step < 1:
+            raise ValueError("too few samples for the requested number of splits")
+        embargo = int(n_samples * self.embargo_pct)
         indices = np.arange(n_samples)
         splits = []
-        
-        # Simple walk forward boundaries
-        step = n_samples // (self.n_splits + 1)
-        embargo = int(n_samples * self.embargo_pct)
 
         for i in range(1, self.n_splits + 1):
             train_end = i * step
-            # Purge/Embargo step: skip embargo period immediately following training
             test_start = train_end + embargo
             test_end = min(test_start + step, n_samples)
-            
-            if test_start < n_samples:
-                train_idx = indices[:train_end]
-                test_idx = indices[test_start:test_end]
-                splits.append((train_idx, test_idx))
-                
+            if train_end <= 0 or test_start >= n_samples or test_end <= test_start:
+                continue
+            splits.append((indices[:train_end], indices[test_start:test_end]))
+
+        if len(splits) != self.n_splits:
+            raise ValueError("too few samples to produce all requested non-empty walk-forward splits")
         return splits
 
 
