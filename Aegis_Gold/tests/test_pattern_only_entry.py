@@ -212,7 +212,7 @@ class TestPatternOnlyEntry(unittest.TestCase):
              "low": 2515.0, "close": 2522.0}
         ]
         
-        mock_account = {"balance": 10000.0}
+        mock_account = {"equity": 10000.0, "balance": 10000.0}
         mock_risk_mgr = Mock()
         mock_risk_mgr.lot_override = 0.0  # Fix Mock comparison issue
         mock_risk_mgr.consecutive_losses = 0

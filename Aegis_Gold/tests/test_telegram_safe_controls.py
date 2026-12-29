@@ -1,4 +1,4 @@
-"""Telegram controls must not overstate execution or position-close state."""
+"""Telegram controls must report broker-verified close state and stop persistence."""
 import sys
 import unittest
 from pathlib import Path
@@ -19,9 +19,19 @@ class TestTelegramSafeControls(unittest.TestCase):
             "requested": 2,
             "accepted": 0,
             "not_accepted": 2,
+            "broker_state": "still_open",
+            "remaining": 2,
+            "pre_query_ok": True,
+            "post_query_ok": True,
         }
         self.stopped = []
-        self.bot.on_stop_today = lambda: self.stopped.append(True)
+        self.bot.on_stop_today = self._save_stop_today
+        self.paused = []
+        self.bot.on_pause = lambda: self.paused.append(True)
+
+    def _save_stop_today(self):
+        self.stopped.append(True)
+        return True
 
     def test_resume_does_not_claim_order_execution_enabled(self):
         self.bot._cmd_start_bot([])
@@ -34,24 +44,58 @@ class TestTelegramSafeControls(unittest.TestCase):
         self.assertIn("Resume was not confirmed", self.messages[-1])
         self.assertIn("HARD-DISABLED", self.messages[-1])
 
-    def test_close_all_reports_acceptance_not_confirmed_closure(self):
+    def test_close_all_reports_broker_state_and_stop_persistence(self):
         self.bot._cmd_close_all([])
+        self.assertIn("Broker verification: STILL OPEN", self.messages[-1])
         self.assertIn("0/2", self.messages[-1])
-        self.assertIn("verify remaining positions in MT5", self.messages[-1])
+        self.assertIn("Stop-today lock: SAVED", self.messages[-1])
+        self.assertEqual(len(self.stopped), 1)
         self.assertNotIn("All positions closed", self.messages[-1])
 
-    def test_kill_switch_reports_stop_and_failed_close_requests(self):
+    def test_kill_switch_reports_stop_and_broker_state(self):
         self.bot._cmd_kill_switch([])
-        self.assertTrue(self.stopped)
-        self.assertIn("stopped for today", self.messages[-1])
-        self.assertIn("0/2", self.messages[-1])
+        self.assertIn("Broker verification: STILL OPEN", self.messages[-1])
+        self.assertIn("Stop-today lock: SAVED", self.messages[-1])
+        self.assertEqual(len(self.stopped), 1)
         self.assertNotIn("All positions closed", self.messages[-1])
 
-    def test_emergency_close_does_not_claim_every_position_closed(self):
+    def test_emergency_close_reports_stop_and_broker_state(self):
         self.bot._cmd_emergencyclose([])
-        self.assertTrue(self.stopped)
-        self.assertIn("0/2", self.messages[-1])
-        self.assertIn("verify remaining positions in MT5", self.messages[-1])
+        self.assertIn("Broker verification: STILL OPEN", self.messages[-1])
+        self.assertIn("Stop-today lock: SAVED", self.messages[-1])
+        self.assertEqual(len(self.stopped), 1)
+
+    def test_kill_never_claims_closed_without_broker_confirmation(self):
+        self.bot._cmd_kill([])
+        self.assertIn("Broker verification: STILL OPEN", self.messages[-1])
+        self.assertIn("Stop-today lock: SAVED", self.messages[-1])
+        self.assertIn("Strategy-loop pause: APPLIED", self.messages[-1])
+        self.assertEqual(len(self.stopped), 1)
+        self.assertNotIn("All open positions closed", self.messages[-1])
+
+    def test_failed_broker_query_is_reported_as_unknown(self):
+        self.bot.on_close_all = lambda: {
+            "requested": 1,
+            "accepted": 1,
+            "not_accepted": 0,
+            "broker_state": "unknown",
+            "remaining": None,
+            "pre_query_ok": True,
+            "post_query_ok": False,
+        }
+        self.bot._cmd_kill_switch([])
+        self.assertIn("Broker verification: UNKNOWN", self.messages[-1])
+        self.assertNotIn("Broker verification: CLOSED", self.messages[-1])
+
+    def test_stop_today_false_is_reported_as_not_saved(self):
+        self.bot.on_stop_today = lambda: False
+        self.bot._cmd_emergencyclose([])
+        self.assertIn("Stop-today lock: NOT SAVED", self.messages[-1])
+
+    def test_missing_or_unstructured_close_result_is_unknown(self):
+        self.bot.on_close_all = lambda: {"requested": 0, "accepted": 0, "not_accepted": 0}
+        self.bot._cmd_close_all([])
+        self.assertIn("Broker verification: UNKNOWN", self.messages[-1])
 
     def test_restart_is_manual_and_does_not_exit_process(self):
         self.bot._cmd_restart([])

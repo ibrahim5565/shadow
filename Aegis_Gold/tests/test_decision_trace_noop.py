@@ -28,6 +28,10 @@ class _PermissiveRisk:
     """Risk manager stub that clears every risk gate inside _decide_impl."""
 
     lot_override = 0.0
+    consecutive_losses = 0
+
+    def daily_trades_ok(self):
+        return True
 
     def can_trade(self, *a, **k):
         return True

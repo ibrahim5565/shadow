@@ -1,93 +1,97 @@
-"""
-Test: MT5 Blocking
-
-Verify that audit runs successfully with MT5 blocked (sys.modules["MetaTrader5"] = None).
-"""
-
+"""Verify pattern-audit imports with MT5 blocked in an isolated child process."""
+import os
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
-import pandas as pd
-import numpy as np
 
-project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
-
-# Block MT5 BEFORE any imports that might use it
-sys.modules["MetaTrader5"] = None
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_mt5_blocking():
-    """
-    Test that audit infrastructure works with MT5 blocked.
-    
-    Verify:
-    1. MT5 import fails
-    2. Pattern detection still works (offline)
-    3. Funnel gates work with simulated data
-    """
-    # Test 1: Verify MT5 is blocked
-    try:
-        import MetaTrader5
-        assert False, "MT5 import should have failed but didn't"
-    except (ImportError, TypeError):
-        print("[PASS] MT5 import blocked successfully")
-    
-    # Test 2: Import audit modules (should work without MT5)
-    try:
-        from scripts.pattern_audit.pattern_detector import detect_patterns_closed_candles_only, reset_pattern_state
-        from scripts.pattern_audit.live_state_simulator import SimulatedClock, simulate_state_at_bar
-        from scripts.pattern_audit.funnel_logger import FunnelLogger
-        print("[PASS] Audit modules import successfully without MT5")
-    except Exception as e:
-        assert False, f"Audit module import failed: {e}"
-    
-    # Test 3: Run pattern detection with offline data
-    np.random.seed(42)
-    base_time = 1700000000.0
-    bar_duration = 300
-    
-    data = []
-    price = 2500.0
-    for i in range(50):
-        price += np.random.uniform(-1, 1)
-        data.append({
-            'time': base_time + (i * bar_duration),
-            'open': price - 0.5,
-            'high': price + 1.0,
-            'low': price - 1.5,
-            'close': price,
-            'spread': 20
-        })
-    
-    df = pd.DataFrame(data)
-    
-    reset_pattern_state()
-    patterns = detect_patterns_closed_candles_only(
-        candles=df,
-        symbol="XAUUSD",
-        point=0.01,
-        timeframe="M5"
-    )
-    
-    print(f"[PASS] Pattern detection works offline: {len(patterns)} patterns detected")
-    
-    # Test 4: Verify simulated clock works
-    if len(patterns) > 0:
-        pattern = patterns[0]
-        clock = SimulatedClock(pattern.timestamp)
-        
+def test_mt5_blocking_is_isolated_from_the_pytest_process():
+    script = textwrap.dedent(
+        r"""
+        import sys
+        sys.modules["MetaTrader5"] = None
+
         try:
-            with clock:
-                # Inside context, module-level datetime should be patched
-                from modules import risk_manager
-                # This should not raise an error
+            import MetaTrader5
+        except (ImportError, TypeError):
+            pass
+        else:
+            raise AssertionError("MetaTrader5 import should have been blocked")
+
+        import numpy as np
+        import pandas as pd
+        from scripts.pattern_audit.pattern_detector import (
+            detect_patterns_closed_candles_only,
+            reset_pattern_state,
+        )
+        from scripts.pattern_audit.live_state_simulator import (
+            SimulatedClock,
+            simulate_state_at_bar,
+        )
+        from scripts.pattern_audit.funnel_logger import FunnelLogger
+
+        np.random.seed(42)
+        base_time = 1700000000.0
+        data = []
+        price = 2500.0
+        for i in range(50):
+            price += np.random.uniform(-1, 1)
+            data.append({
+                "time": base_time + i * 300,
+                "open": price - 0.5,
+                "high": price + 1.0,
+                "low": price - 1.5,
+                "close": price,
+                "spread": 20,
+            })
+
+        frame = pd.DataFrame(data)
+        reset_pattern_state()
+        patterns = detect_patterns_closed_candles_only(
+            candles=frame, symbol="XAUUSD", point=0.01, timeframe="M5"
+        )
+        FunnelLogger()
+
+        # Exercise simulated-clock integration whenever the synthetic series
+        # yields a qualifying pattern; offline imports are tested regardless.
+        if patterns:
+            state = simulate_state_at_bar(
+                bar_timestamp=patterns[0].timestamp,
+                symbol="XAUUSD",
+                candles=frame,
+                bar_index=int(patterns[0].candle_index),
+                estimated_spread=25.0,
+                daily_trades_so_far=0,
+                consecutive_losses_so_far=0,
+                broker_offset_hours=None,
+            )
+            with SimulatedClock(state.candle_time_utc):
                 pass
-            print("[PASS] Simulated clock context manager works")
-        except Exception as e:
-            assert False, f"Simulated clock failed: {e}"
-    
-    print("[PASS] All MT5 blocking tests passed")
 
+        print(f"offline audit import OK; patterns={len(patterns)}")
+        """
+    )
+    env = os.environ.copy()
+    current_path = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(PROJECT_ROOT) + (
+        os.pathsep + current_path if current_path else ""
+    )
 
-if __name__ == "__main__":
-    test_mt5_blocking()
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(PROJECT_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == 0, (
+        "MT5-blocked subprocess failed.\n"
+        f"stdout:\n{completed.stdout}\n"
+        f"stderr:\n{completed.stderr}"
+    )
+    assert "offline audit import OK" in completed.stdout

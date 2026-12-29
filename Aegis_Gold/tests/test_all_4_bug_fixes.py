@@ -176,7 +176,16 @@ class TestAllFourBugFixes(unittest.TestCase):
             p = base_p + (i * 0.1) + wave
             flat_candles.append({"open": p, "high": p + 0.4, "low": p - 0.4, "close": p + 0.2, "volume": 50})
 
+        # Supply a changing tick stream so the data-integrity guard
+        # tests the intended SMC veto instead of rejecting an empty feed.
+        ticks = [
+            {"time_msc": 1700000000000 + i * 1000,
+             "bid": 2000.0 + i * 0.01,
+             "ask": 2000.02 + i * 0.01}
+            for i in range(60)
+        ]
         decision = decide(
+            ticks=ticks,
             candles_m5=flat_candles,
             account={"equity": 10000.0, "balance": 10000.0},
             risk_mgr=self.risk_mgr,

@@ -56,7 +56,9 @@ def make_risk_mgr():
     """Risk manager mock that APPROVES everything (safety gates observed)."""
     rm = Mock()
     rm.can_trade = Mock(return_value=True)
+    rm.daily_trades_ok = Mock(return_value=True)
     rm.is_daily_loss_limit_reached = Mock(return_value=False)
+    rm.consecutive_losses = 0
     rm.correlation_exposure_check = Mock(return_value=True)
     rm.margin_buffer_check = Mock(return_value=True)
     rm.lot_override = 0.0

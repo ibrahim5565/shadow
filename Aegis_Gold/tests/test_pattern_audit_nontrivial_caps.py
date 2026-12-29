@@ -35,8 +35,6 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 # Block MT5
-sys.modules["MetaTrader5"] = None
-
 from scripts.pattern_audit.pattern_detector import (
     detect_patterns_closed_candles_only,
     reset_pattern_state,

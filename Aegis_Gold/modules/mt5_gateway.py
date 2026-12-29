@@ -1018,38 +1018,82 @@ class MT5Gateway:
             logger.error(f"modify_tp error #{ticket}: {exc}")
             return False
 
+    def _query_owned_positions(self):
+        """Return (query_succeeded, Aegis-owned positions) without hiding broker errors."""
+        try:
+            broker_positions = mt5.positions_get()
+        except Exception as exc:
+            logger.exception("[CLOSE VERIFY] Broker positions query raised an exception: %s", exc)
+            return False, []
+
+        # MT5 returns None on query failure and an empty sequence on success
+        # when no positions are open. Never collapse those states.
+        if broker_positions is None:
+            logger.error("[CLOSE VERIFY] Broker positions query returned None")
+            return False, []
+
+        try:
+            owned = [position for position in broker_positions if self._owns_position(position)]
+        except Exception as exc:
+            logger.exception("[CLOSE VERIFY] Could not classify broker positions: %s", exc)
+            return False, []
+        return True, owned
+
     def close_all_positions(self):
-        """Submit close requests for owned positions; acceptance is not position-state verification."""
-        positions = self.get_open_positions()
-        if not positions:
-            return {"requested": 0, "accepted": 0, "not_accepted": 0}
-
+        """Request closes for Aegis-owned positions, then verify state with a fresh broker query."""
+        pre_query_ok, positions = self._query_owned_positions()
+        requested = len(positions) if pre_query_ok else 0
         accepted = 0
-        for pos in positions:
-            result = self.close_position(pos)
-            if result is not None:
-                # TRADE_RETCODE_DONE confirms the request result, not a fresh
-                # positions_get() observation of the remaining account state.
-                accepted += 1
 
-        not_accepted = len(positions) - accepted
-        if not_accepted == 0:
+        if pre_query_ok:
+            for position in positions:
+                try:
+                    result = self.close_position(position)
+                except Exception as exc:
+                    logger.exception(
+                        "[CLOSE ALL] Close request failed for ticket=%s: %s",
+                        getattr(position, "ticket", "unknown"), exc,
+                    )
+                    result = None
+                if result is not None:
+                    accepted += 1
+        else:
+            logger.error("[CLOSE ALL] Initial broker query failed; no close requests were sent")
+
+        # This fresh query is authoritative; MT5 request acceptance is not
+        # evidence that a position has actually disappeared from the broker.
+        post_query_ok, remaining = self._query_owned_positions()
+        not_accepted = max(0, requested - accepted)
+
+        if not pre_query_ok or not post_query_ok:
+            broker_state = "unknown"
+        elif remaining:
+            broker_state = "still_open"
+        else:
+            broker_state = "closed"
+
+        if broker_state == "closed":
             self._alert(
-                f"✅ CLOSE REQUESTS ACCEPTED: {accepted}/{len(positions)}. "
-                "Verify the remaining positions in MT5."
+                f"✅ BROKER VERIFIED CLOSED: no Aegis-owned positions remain "
+                f"(close requests accepted {accepted}/{requested})."
             )
-        elif accepted == 0:
+        elif broker_state == "still_open":
             self._alert(
-                f"⛔ NO CLOSE REQUESTS ACCEPTED: 0/{len(positions)}. "
-                "Execution may be disabled or requests rejected; verify positions in MT5."
+                f"⚠️ BROKER VERIFIED STILL OPEN: {len(remaining)} Aegis-owned position(s) remain "
+                f"(close requests accepted {accepted}/{requested})."
             )
         else:
             self._alert(
-                f"⚠️ PARTIAL CLOSE REQUEST ACCEPTANCE: {accepted}/{len(positions)} accepted; "
-                f"{not_accepted} rejected or blocked. Verify positions in MT5."
+                f"⛔ BROKER CLOSE STATE UNKNOWN: at least one positions query failed "
+                f"(close requests accepted {accepted}/{requested}). Verify in MT5."
             )
+
         return {
-            "requested": len(positions),
+            "requested": requested,
             "accepted": accepted,
             "not_accepted": not_accepted,
+            "broker_state": broker_state,
+            "remaining": len(remaining) if post_query_ok else None,
+            "pre_query_ok": pre_query_ok,
+            "post_query_ok": post_query_ok,
         }

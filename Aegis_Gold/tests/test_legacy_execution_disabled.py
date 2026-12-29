@@ -1,6 +1,9 @@
 """Safety tests for retired scripts and the MT5 execution gateway."""
 import ast
+import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 import unittest
 
 
@@ -82,6 +85,108 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
                 ):
                     unexpected.append(f"{path.relative_to(PROJECT_ROOT)}:{node.lineno}")
         self.assertEqual(unexpected, [], f"Direct MT5 order_send calls outside gateway: {unexpected}")
+
+    def test_close_all_uses_post_request_broker_snapshot(self):
+        sys.path.insert(0, str(PROJECT_ROOT))
+        try:
+            from config import settings as cfg
+            from modules import mt5_gateway as gateway_module
+        except (ImportError, ModuleNotFoundError) as exc:
+            self.skipTest(f"MetaTrader5 gateway dependency unavailable: {exc}")
+
+        gateway = gateway_module.MT5Gateway.__new__(gateway_module.MT5Gateway)
+        gateway._alert = lambda message: None
+        position = SimpleNamespace(
+            magic=cfg.MAGIC_NUMBER, ticket=123, symbol="XAUUSD",
+            volume=0.01, type=0,
+        )
+        events = []
+
+        def positions_get():
+            events.append("query")
+            return (position,) if events.count("query") == 1 else ()
+
+        with patch.object(gateway_module.mt5, "positions_get", side_effect=positions_get):
+            with patch.object(
+                gateway, "close_position",
+                side_effect=lambda pos: (events.append("close") or object()),
+            ) as close_request:
+                result = gateway.close_all_positions()
+
+        self.assertEqual(events, ["query", "close", "query"])
+        self.assertEqual(close_request.call_count, 1)
+        self.assertEqual(result["broker_state"], "closed")
+        self.assertTrue(result["pre_query_ok"])
+        self.assertTrue(result["post_query_ok"])
+        self.assertEqual(result["remaining"], 0)
+
+    def test_close_all_reports_still_open_when_broker_snapshot_has_positions(self):
+        sys.path.insert(0, str(PROJECT_ROOT))
+        try:
+            from config import settings as cfg
+            from modules import mt5_gateway as gateway_module
+        except (ImportError, ModuleNotFoundError) as exc:
+            self.skipTest(f"MetaTrader5 gateway dependency unavailable: {exc}")
+
+        gateway = gateway_module.MT5Gateway.__new__(gateway_module.MT5Gateway)
+        gateway._alert = lambda message: None
+        position = SimpleNamespace(
+            magic=cfg.MAGIC_NUMBER, ticket=124, symbol="XAUUSD",
+            volume=0.01, type=0,
+        )
+        with patch.object(gateway_module.mt5, "positions_get", side_effect=[(position,), (position,)]):
+            with patch.object(gateway, "close_position", return_value=object()):
+                result = gateway.close_all_positions()
+
+        self.assertEqual(result["broker_state"], "still_open")
+        self.assertTrue(result["post_query_ok"])
+        self.assertEqual(result["remaining"], 1)
+
+    def test_close_all_never_reports_closed_when_an_initial_query_fails(self):
+        sys.path.insert(0, str(PROJECT_ROOT))
+        try:
+            from modules import mt5_gateway as gateway_module
+        except (ImportError, ModuleNotFoundError) as exc:
+            self.skipTest(f"MetaTrader5 gateway dependency unavailable: {exc}")
+
+        gateway = gateway_module.MT5Gateway.__new__(gateway_module.MT5Gateway)
+        gateway._alert = lambda message: None
+        with patch.object(gateway_module.mt5, "positions_get", side_effect=[None, ()]):
+            with patch.object(gateway, "close_position") as close_request:
+                result = gateway.close_all_positions()
+
+        close_request.assert_not_called()
+        self.assertEqual(result["broker_state"], "unknown")
+        self.assertFalse(result["pre_query_ok"])
+
+    def test_close_all_reports_unknown_when_post_request_query_fails(self):
+        sys.path.insert(0, str(PROJECT_ROOT))
+        try:
+            from config import settings as cfg
+            from modules import mt5_gateway as gateway_module
+        except (ImportError, ModuleNotFoundError) as exc:
+            self.skipTest(f"MetaTrader5 gateway dependency unavailable: {exc}")
+
+        gateway = gateway_module.MT5Gateway.__new__(gateway_module.MT5Gateway)
+        gateway._alert = lambda message: None
+        position = SimpleNamespace(
+            magic=cfg.MAGIC_NUMBER, ticket=125, symbol="XAUUSD",
+            volume=0.01, type=0,
+        )
+        with patch.object(gateway_module.mt5, "positions_get", side_effect=[(position,), None]):
+            with patch.object(gateway, "close_position", return_value=object()):
+                result = gateway.close_all_positions()
+
+        self.assertEqual(result["broker_state"], "unknown")
+        self.assertTrue(result["pre_query_ok"])
+        self.assertFalse(result["post_query_ok"])
+
+    def test_never_pause_runner_and_json_artifacts_are_removed(self):
+        self.assertFalse((PROJECT_ROOT / "CONTINUE_TRAINING.py").exists())
+        self.assertFalse((PROJECT_ROOT / "ABSOLUTE_NEVER_PAUSE_SUMMARY.json").exists())
+        self.assertFalse((REPOSITORY_ROOT / "data" / "ABSOLUTE_NEVER_PAUSE.json").exists())
+        start_source = (PROJECT_ROOT / "start_aegis.py").read_text(encoding="utf-8")
+        self.assertNotIn("CONTINUE_TRAINING.py", start_source)
 
     def test_naked_position_monitor_cannot_bypass_gateway(self):
         monitor = (PROJECT_ROOT / "brain" / "naked_position_monitor.py").read_text(encoding="utf-8")

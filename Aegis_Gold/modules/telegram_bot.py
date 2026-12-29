@@ -590,22 +590,69 @@ class TelegramBot:
 
     @staticmethod
     def _format_close_result(result):
-        """Report close-request acceptance without claiming positions are closed."""
+        """Report broker-verified position state; close-request acceptance is not closure."""
         if not isinstance(result, dict):
-            return (
-                "Close status unavailable. Verify all open positions directly in MT5. "
-                "Order execution may be disabled."
+            return "Broker verification: UNKNOWN. Close callback returned no verifiable result."
+
+        try:
+            requested = max(0, int(result.get("requested", 0) or 0))
+            accepted = max(0, int(result.get("accepted", 0) or 0))
+            not_accepted = max(
+                0, int(result.get("not_accepted", max(0, requested - accepted)) or 0)
             )
-        requested = int(result.get("requested", 0) or 0)
-        accepted = int(result.get("accepted", 0) or 0)
-        not_accepted = int(result.get("not_accepted", max(0, requested - accepted)) or 0)
-        if requested == 0:
-            return "No Aegis-owned open positions were found."
+        except (TypeError, ValueError, OverflowError):
+            requested = accepted = not_accepted = 0
+
+        state = result.get("broker_state")
+        pre_query_ok = result.get("pre_query_ok") is True
+        post_query_ok = result.get("post_query_ok") is True
+        remaining = result.get("remaining")
+
+        if state == "closed" and pre_query_ok and post_query_ok and remaining == 0:
+            verification = "Broker verification: CLOSED. No Aegis-owned positions remain."
+        elif state == "still_open" and post_query_ok and isinstance(remaining, int) and remaining > 0:
+            verification = f"Broker verification: STILL OPEN. {remaining} Aegis-owned position(s) remain."
+        else:
+            verification = (
+                "Broker verification: UNKNOWN. The broker state could not be safely confirmed; "
+                "check positions directly in MT5."
+            )
+
         return (
-            f"Close requests accepted: {accepted}/{requested}; "
-            f"not accepted: {not_accepted}. "
-            "Acceptance is not proof of closure—verify remaining positions in MT5."
+            f"{verification}\n"
+            f"Close requests accepted: {accepted}/{requested}; not accepted: {not_accepted}."
         )
+
+    @staticmethod
+    def _format_stop_today_result(saved):
+        """Only an explicit True from persistence callback means the stop was saved."""
+        if saved is True:
+            return "Stop-today lock: SAVED (persistent risk lock confirmed)."
+        if saved is False:
+            return "Stop-today lock: NOT SAVED. Do not assume the stop will survive a restart."
+        return "Stop-today lock: UNKNOWN (no explicit persistence confirmation)."
+
+    def _run_close_and_stop_today(self):
+        """Run close and persistent stop independently so one failure does not hide the other."""
+        close_result = None
+        if callable(self.on_close_all):
+            try:
+                close_result = self.on_close_all()
+            except Exception:
+                logger.exception("Telegram close-all callback failed")
+        else:
+            logger.error("Telegram close-all callback is not configured")
+
+        stop_saved = None
+        if callable(self.on_stop_today):
+            try:
+                stop_saved = self.on_stop_today()
+            except Exception:
+                logger.exception("Telegram stop-today persistence callback failed")
+        else:
+            logger.error("Telegram stop-today callback is not configured")
+
+        return close_result, stop_saved
 
     def _cmd_start_bot(self, args):
         resumed = self.on_resume() if self.on_resume else False
@@ -626,17 +673,23 @@ class TelegramBot:
         self.send("⏸ Aegis-Gold Brain: Trading DISABLED.")
 
     def _cmd_kill_switch(self, args):
-        close_result = self.on_close_all() if self.on_close_all else None
-        if self.on_stop_today:
-            self.on_stop_today()
+        close_result, stop_saved = self._run_close_and_stop_today()
         self.send(
-            "🚨 KILL SWITCH ACTIVATED. New entries are stopped for today.\n"
+            "🚨 KILL SWITCH REQUESTED.\n"
             + self._format_close_result(close_result)
+            + "\n"
+            + self._format_stop_today_result(stop_saved)
         )
 
     def _cmd_close_all(self, args):
-        close_result = self.on_close_all() if self.on_close_all else None
-        self.send(self._format_close_result(close_result))
+        close_result, stop_saved = self._run_close_and_stop_today()
+        self.send(
+            "🛑 CLOSE-ALL REQUESTED. New entries are locked for today only if the "
+            "persistent stop-today result is SAVED.\n"
+            + self._format_close_result(close_result)
+            + "\n"
+            + self._format_stop_today_result(stop_saved)
+        )
 
     def _cmd_stop_today(self, args):
         if self.on_stop_today:
@@ -706,13 +759,12 @@ class TelegramBot:
 
 
     def _cmd_emergencyclose(self, args):
-        close_result = self.on_close_all() if self.on_close_all else None
-        if self.on_stop_today:
-            self.on_stop_today()
+        close_result, stop_saved = self._run_close_and_stop_today()
         self.send(
-            "🚨 <b>EMERGENCY STOP ACTIVATED</b>\n"
-            "New entries are stopped for today.\n"
+            "🚨 <b>EMERGENCY STOP REQUESTED</b>\n"
             + self._format_close_result(close_result)
+            + "\n"
+            + self._format_stop_today_result(stop_saved)
         )
 
     def _cmd_status(self, args):
@@ -788,24 +840,26 @@ class TelegramBot:
     # ── QUANT X Command Handlers ─────────────────────────────────
 
     def _cmd_kill(self, args):
-        """Emergency kill-switch: close all positions and halt trading."""
-        self.send("🚨 <b>EMERGENCY KILL COMMAND RECEIVED</b> 🚨\nClosing all open positions immediately and halting bot trading...")
-        
-        # Trigger close all positions callback
-        if self.on_close_all:
-            try:
-                self.on_close_all()
-                self.send("✅ All open positions closed.")
-            except Exception as e:
-                self.send(f"❌ Close all positions failed: {e}")
-                
-        # Trigger pause bot callback
-        if self.on_pause:
+        """Emergency kill: request position closure and persist today's stop."""
+        close_result, stop_saved = self._run_close_and_stop_today()
+
+        pause_result = "Strategy-loop pause: UNKNOWN (handler unavailable)."
+        if callable(self.on_pause):
             try:
                 self.on_pause()
-                self.send("✅ Trading execution paused.")
-            except Exception as e:
-                self.send(f"❌ Halt trading failed: {e}")
+                pause_result = "Strategy-loop pause: APPLIED."
+            except Exception:
+                logger.exception("Telegram kill pause callback failed")
+                pause_result = "Strategy-loop pause: FAILED."
+
+        self.send(
+            "🚨 <b>EMERGENCY KILL REQUESTED</b>\n"
+            + self._format_close_result(close_result)
+            + "\n"
+            + self._format_stop_today_result(stop_saved)
+            + "\n"
+            + pause_result
+        )
 
     def _cmd_approve_challenger(self, args):
         """Approves the promotion of the pending challenger to champion."""
