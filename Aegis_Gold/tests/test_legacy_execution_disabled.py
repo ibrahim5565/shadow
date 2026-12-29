@@ -106,7 +106,7 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
             events.append("query")
             return (position,) if events.count("query") == 1 else ()
 
-        with patch.object(gateway_module.mt5, "positions_get", side_effect=positions_get):
+        with patch.object(gateway_module.mt5, "positions_get", create=True, side_effect=positions_get):
             with patch.object(
                 gateway, "close_position",
                 side_effect=lambda pos: (events.append("close") or object()),
@@ -134,7 +134,7 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
             magic=cfg.MAGIC_NUMBER, ticket=124, symbol="XAUUSD",
             volume=0.01, type=0,
         )
-        with patch.object(gateway_module.mt5, "positions_get", side_effect=[(position,), (position,)]):
+        with patch.object(gateway_module.mt5, "positions_get", create=True, side_effect=[(position,), (position,)]):
             with patch.object(gateway, "close_position", return_value=object()):
                 result = gateway.close_all_positions()
 
@@ -151,7 +151,7 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
 
         gateway = gateway_module.MT5Gateway.__new__(gateway_module.MT5Gateway)
         gateway._alert = lambda message: None
-        with patch.object(gateway_module.mt5, "positions_get", side_effect=[None, ()]):
+        with patch.object(gateway_module.mt5, "positions_get", create=True, side_effect=[None, ()]):
             with patch.object(gateway, "close_position") as close_request:
                 result = gateway.close_all_positions()
 
@@ -173,7 +173,7 @@ class TestLegacyExecutionDisabled(unittest.TestCase):
             magic=cfg.MAGIC_NUMBER, ticket=125, symbol="XAUUSD",
             volume=0.01, type=0,
         )
-        with patch.object(gateway_module.mt5, "positions_get", side_effect=[(position,), None]):
+        with patch.object(gateway_module.mt5, "positions_get", create=True, side_effect=[(position,), None]):
             with patch.object(gateway, "close_position", return_value=object()):
                 result = gateway.close_all_positions()
 
