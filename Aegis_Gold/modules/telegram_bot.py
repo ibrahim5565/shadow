@@ -635,11 +635,13 @@ class TelegramBot:
 
 
     def _cmd_emergencyclose(self, args):
-        if self.on_close_all:
-            self.on_close_all()
+        close_result = self.on_close_all() if self.on_close_all else None
         if self.on_stop_today:
             self.on_stop_today()
-        self.send("🚨 <b>EMERGENCY CLOSE ACTIVATED</b>\nAll positions closed and trading stopped for today!")
+        self.send(
+            "🚨 <b>EMERGENCY CLOSE REQUESTED</b>\nTrading stop requested for today.\n"
+            + self._format_close_result(close_result)
+        )
 
     def _cmd_status(self, args):
         if self.get_status:
