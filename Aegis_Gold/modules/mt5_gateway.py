@@ -679,9 +679,43 @@ class MT5Gateway:
             return False
 
     def close_all_positions(self):
-        """Close everything across all symbols."""
+        """Request closes for Aegis-owned positions and verify the broker's remaining set."""
         positions = self.get_open_positions()
-        for pos in positions:
-            self.close_position(pos)
-        if positions:
-            self._alert(f"🚨 CLOSED ALL {len(positions)} POSITIONS")
+        accepted = 0
+        for position in positions:
+            if self.close_position(position) is not None:
+                accepted += 1
+
+        # A failed positions_get is not evidence that positions were closed.
+        try:
+            broker_positions = mt5.positions_get()
+        except Exception as exc:
+            logger.error("[CLOSE ALL] Broker verification failed: %s", exc)
+            broker_positions = None
+        if broker_positions is None:
+            result = {
+                "requested": len(positions),
+                "accepted": accepted,
+                "not_accepted": len(positions) - accepted,
+                "remaining": None,
+                "verified": False,
+            }
+        else:
+            remaining_positions = [
+                position for position in broker_positions
+                if getattr(position, "magic", None) == cfg.MAGIC_NUMBER
+            ]
+            result = {
+                "requested": len(positions),
+                "accepted": accepted,
+                "not_accepted": len(positions) - accepted,
+                "remaining": len(remaining_positions),
+                "verified": True,
+            }
+        logger.warning(
+            "[CLOSE ALL] requested=%d accepted=%d not_accepted=%d remaining=%s verified=%s",
+            result["requested"], result["accepted"], result["not_accepted"],
+            result["remaining"], result["verified"],
+        )
+        return result
+
