@@ -271,6 +271,16 @@ def test_275th_pattern_is_closed_bar_and_detector_has_no_lookahead():
         f"no_lookahead=True closed_by_next_bar={closed_by_following_bar}"
     )
 
+    # Print the exact replay partitions with all 275 detections so count
+    # expectations are changed only from measured downstream outcomes.
+    base_replay = _replay(_caps_removed_limits(), df, patterns)
+    cap_replay = _replay(_nontrivial_limits(), df, patterns)
+    print(
+        "[PATTERN_275_REPLAY] "
+        f"baseline={base_replay!r} "
+        f"capped={cap_replay!r}"
+    )
+
 
 def test_nontrivial_caps_funnel_equivalence():
     """Part B: capped replay partitions the baseline exactly."""
