@@ -479,8 +479,10 @@ class TestAuthorizationPreservesDirection(unittest.TestCase):
         )
 
     def test_sell_authorization_preserves_sell(self):
-        auth = build_trade_authorization(self._candidate("SELL"), make_risk_mgr(),
-                                         spread_pts=10.0, point=POINT)
+        auth = build_trade_authorization(
+            self._candidate("SELL"), make_risk_mgr(),
+            spread_pts=10.0, point=POINT, current_equity=10000.0,
+        )
         self.assertIsNotNone(auth)
         self.assertTrue(auth.authorized)
         self.assertEqual(auth.direction, "SELL")
@@ -488,8 +490,10 @@ class TestAuthorizationPreservesDirection(unittest.TestCase):
         self.assertLess(auth.take_profit, auth.entry_price)
 
     def test_buy_authorization_preserves_buy(self):
-        auth = build_trade_authorization(self._candidate("BUY"), make_risk_mgr(),
-                                         spread_pts=10.0, point=POINT)
+        auth = build_trade_authorization(
+            self._candidate("BUY"), make_risk_mgr(),
+            spread_pts=10.0, point=POINT, current_equity=10000.0,
+        )
         self.assertIsNotNone(auth)
         self.assertTrue(auth.authorized)
         self.assertEqual(auth.direction, "BUY")
