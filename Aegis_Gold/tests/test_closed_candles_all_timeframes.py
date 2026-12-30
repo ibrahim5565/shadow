@@ -27,6 +27,17 @@ class FakeMT5:
         return self.rows[start_pos:start_pos + count]
 
 
+def _direct_mt5_rate_fetches(source):
+    tree = ast.parse(source)
+    names = {"copy_rates_from_pos", "copy_rates_from", "copy_rates_range"}
+    return [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in names
+    ]
+
+
 def test_closed_rates_helper_requests_shift_one_for_every_timeframe():
     fake = FakeMT5()
     for timeframe in range(len(TIMEFRAME_METHODS)):
@@ -53,19 +64,14 @@ def test_each_gateway_timeframe_method_delegates_to_closed_rates_helper():
             isinstance(arg, ast.Attribute) and arg.attr == timeframe_name
             for arg in calls[0].args
         ), method_name
-        assert not any(
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Attribute)
-            and call.func.attr == "copy_rates_from_pos"
-            for call in ast.walk(node)
-        ), method_name
+        assert not _direct_mt5_rate_fetches(ast.unparse(node)), method_name
 
 
 def test_core_live_path_uses_gateway_closed_m1_and_m5_data_only():
     source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
     assert "gateway.get_candles_m5" in source
     assert "gateway.get_candles_m1" in source
-    assert "copy_rates_from_pos" not in source
+    assert not _direct_mt5_rate_fetches(source)
 
 
 def test_optional_mt5_candle_readers_also_use_closed_shift_helper():
@@ -76,5 +82,11 @@ def test_optional_mt5_candle_readers_also_use_closed_shift_helper():
     )
     for path in files:
         source = path.read_text(encoding="utf-8")
-        assert "copy_closed_rates" in source, path.name
-        assert "copy_rates_from_pos" not in source, path.name
+        tree = ast.parse(source)
+        assert not _direct_mt5_rate_fetches(source), path.name
+        assert any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "copy_closed_rates"
+            for node in ast.walk(tree)
+        ), path.name
