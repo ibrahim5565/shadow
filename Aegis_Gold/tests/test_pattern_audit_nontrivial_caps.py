@@ -2,7 +2,7 @@
 Test: Non-Trivial Caps Equivalence (daily=5, max open=2)
 
 Part A - hand-checkable can_trade() sequence with exact expected reason
-strings (daily cap 5, open cap 2, all other caps live-read):
+strings (daily cap 5, open cap 2; other simulator limits neutralized in the fixture):
 
     state            daily  open   expected
     fresh            0      0      (True, "")
@@ -15,9 +15,9 @@ strings (daily cap 5, open cap 2, all other caps live-read):
     next UTC day     0      0      (True, "")
 
 Part B - funnel replay equivalence on the seed-42 SYNTHETIC TEST FIXTURE
-(500 random M5 bars, NOT real market data): PATTERN_DETECTION +
-RISK_EVALUATION are state-independent, so both runs must reach the SIM
-gate for the same patterns; each run then partitions those exactly:
+(500 detection M5 bars plus one next bar for close confirmation/fill, NOT real data):
+PATTERN_DETECTION + RISK_EVALUATION are independent of simulated position limits,
+so both runs must reach the SIM gate for the same 275 detected patterns:
 
     reached_sim == sim_rejected + traded + failed_later   (per run)
     reached_sim(baseline) == reached_sim(capped)          (cross-run)
