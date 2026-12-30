@@ -313,20 +313,22 @@ def test_nontrivial_caps_funnel_equivalence():
     # state-independent (evaluate_risk's daily check is disabled;
     # MAX_CONSECUTIVE_LOSSES=999999999 is never reached), so both runs
     # must REACH the SIM gate for the same patterns: 274/274 (0 RISK fails).
-    assert base["reached_sim"] == cap["reached_sim"] == 274, \
+    assert base["reached_sim"] == cap["reached_sim"] == 275, \
         f"upstream gates diverged: base={base} cap={cap}"
 
-    # Baseline (caps removed): SIM never rejects; hand arithmetic
-    # 274 = 247 TRADED + 27 SPREAD/SESSION/DIR rejects; 247 = 129+118.
+    # Baseline (caps removed): all 275 reach the simulated gate.
+    # The new, independently verified final closed candle adds one trade:
+    # 275 = 248 TRADED + 27 SPREAD/SESSION/DIR rejects; 248 = 129+119.
     assert base["sim_rejected"] == 0, base
-    assert base["traded"] == 247 and base["failed_later"] == 27, base
+    assert base["traded"] == 248 and base["failed_later"] == 27, base
     assert base["traded"] + base["failed_later"] == base["reached_sim"], base
     assert base["per_day_traded"] == {"2023-11-15": 129,
-                                      "2023-11-16": 118}, base
+                                      "2023-11-16": 119}, base
 
-    # Capped run partition: 274 = 263 SIM rejections + 10 TRADED + 1.
-    assert cap["sim_rejected"] == 263 and cap["traded"] == 10, cap
+    # Capped run partition: 275 = 264 SIM rejections + 10 TRADED + 1 later failure.
+    assert cap["sim_rejected"] == 264 and cap["traded"] == 10, cap
     assert cap["failed_later"] == 1, cap
+    assert cap["sim_reasons"] == {"MAX_OPEN": 16, "DAILY_LIMIT": 248}, cap
     assert (cap["sim_rejected"] + cap["traded"] + cap["failed_later"]
             == cap["reached_sim"]), cap
 
