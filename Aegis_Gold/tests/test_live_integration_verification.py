@@ -26,6 +26,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from edge_evidence_test_support import synthetic_edge_evidence_patch
 
 import pytest
 pytest.importorskip("MetaTrader5", reason="MT5 integration tests require MetaTrader5")
@@ -46,6 +49,13 @@ from brain.trade_candidate import TradeCandidate
 from modules.mt5_gateway import MT5Gateway
 
 POINT = 0.01
+
+
+@pytest.fixture(autouse=True)
+def _test_only_synthetic_edge_evidence():
+    """Supply synthetic evidence only while this test module's decisions execute."""
+    with synthetic_edge_evidence_patch():
+        yield
 
 
 # ─────────────────────────────────────────────────────────────

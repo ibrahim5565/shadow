@@ -1248,7 +1248,7 @@ async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_super
         
     # Risk streaks and CVaR must use realized net USD P&L, including
     # commission and swap; raw price points are not comparable to USD limits.
-    risk.on_trade_close(pnl_usd)
+    risk.on_trade_close(pnl_usd, symbol=symbol)
     
     win_loss_code = 1 if pnl_usd > 0 else (-1 if pnl_usd < 0 else 0)
     perf.log_trade_close(ticket, exit_price, pnl_usd, pnl_points, duration_sec,
@@ -1424,6 +1424,7 @@ async def main_loop():
 
     gateway.set_telegram_callback(telegram.send)
     risk.set_telegram_callback(telegram.send)
+    gateway.set_entry_reservation_callback(risk.reserve_daily_order)
 
     logger.info("Aegis-Gold v6.0 Ultra starting...")
     mode = "DEMO" if cfg.DEMO_MODE else "LIVE"
@@ -1816,7 +1817,6 @@ async def main_loop():
                 # Reset queues, counters, statistics, and caches
                 position_supervisor.signal_queue.clear()
                 risk.session_trades = {k: 0 for k in risk.session_trades}
-                risk.daily_trades = 0
                 
                 session_start_time = time.time()
                 session_refresh_active = False

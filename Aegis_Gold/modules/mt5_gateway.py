@@ -40,6 +40,8 @@ class MT5Gateway:
 
         # Telegram callback (set from main.py)
         self._tg_send = None
+        # Durable per-UTC-day order reservation callback, bound by core.main.
+        self._entry_reservation_callback = None
 
     # ── helpers ────────────────────────────────────────────────
 
@@ -130,6 +132,10 @@ class MT5Gateway:
     def set_telegram_callback(self, fn):
         """Inject a non-blocking Telegram send function."""
         self._tg_send = fn
+
+    def set_entry_reservation_callback(self, callback):
+        """Bind the durable risk-manager reservation called before each entry dispatch."""
+        self._entry_reservation_callback = callback
 
     def _alert(self, msg: str):
         logger.warning(msg)
@@ -709,6 +715,31 @@ class MT5Gateway:
                     logger.error("[ORDER REJECTED] SELL TP violates broker stop level for %s", symbol)
                     return None, 0, 0
             if not self._broker_request_check(request, f"{direction} {symbol}"):
+                return None, 0, 0
+
+            # Reserve atomically only after local/broker prechecks, immediately
+            # before order_send. A rejected/uncertain response keeps the
+            # reservation: attempted dispatches consume the daily allowance.
+            reserve_order = self._entry_reservation_callback
+            if not callable(reserve_order):
+                logger.critical(
+                    "[ORDER BLOCKED] Durable daily order reservation is not configured; "
+                    "refusing %s %s dispatch", direction, symbol,
+                )
+                return None, 0, 0
+            try:
+                reservation_ok = reserve_order()
+            except Exception as reserve_exc:
+                logger.critical(
+                    "[ORDER BLOCKED] Daily order reservation failed; refusing dispatch: %s",
+                    reserve_exc,
+                )
+                return None, 0, 0
+            if reservation_ok is not True:
+                logger.warning(
+                    "[ORDER BLOCKED] Daily order reservation denied for %s %s",
+                    direction, symbol,
+                )
                 return None, 0, 0
 
             t0 = time.perf_counter()

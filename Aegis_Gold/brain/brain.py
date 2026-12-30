@@ -450,12 +450,44 @@ def get_pattern_signal(big_pattern) -> tuple[str, str, float]:
 
 def _calc_lot(sym_cfg: dict, risk_mgr) -> float:
     """
-    Returns the correct lot size for this symbol and mode.
-    Manual override > config > adaptive learning.
+    Return the requested lot size subject to the symbol and global hard caps.
+    Manual overrides never bypass the configured volume ceilings.
     """
-    # Manual override takes priority
-    if getattr(risk_mgr, "lot_override", 0.0) > 0.0:
-        return risk_mgr.lot_override
+    try:
+        min_lot = float(sym_cfg.get("min_lot", 0.01))
+        max_lot = min(
+            float(sym_cfg.get("max_lot", cfg.MAX_LOT)),
+            float(cfg.MAX_LOT),
+        )
+    except (TypeError, ValueError, OverflowError):
+        logger.error("[LOT SIZE] Invalid configured lot bounds; refusing candidate")
+        return 0.0
+    if (
+        not math.isfinite(min_lot)
+        or not math.isfinite(max_lot)
+        or min_lot <= 0
+        or max_lot < min_lot
+    ):
+        logger.error("[LOT SIZE] Invalid configured lot bounds; refusing candidate")
+        return 0.0
+
+    # Manual override takes priority, but cannot exceed the hard cap.
+    try:
+        override = float(getattr(risk_mgr, "lot_override", 0.0) or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        logger.error("[LOT SIZE] Invalid manual override; refusing candidate")
+        return 0.0
+    if not math.isfinite(override):
+        logger.error("[LOT SIZE] Non-finite manual override; refusing candidate")
+        return 0.0
+    if override > 0.0:
+        capped_override = round(max(min_lot, min(max_lot, override)), 2)
+        if capped_override != override:
+            logger.warning(
+                "[LOT SIZE] Manual override %.4f capped to %.2f",
+                override, capped_override,
+            )
+        return capped_override
 
     # Use config values
     if cfg.DEMO_MODE:
@@ -463,19 +495,23 @@ def _calc_lot(sym_cfg: dict, risk_mgr) -> float:
     else:
         base_lot = sym_cfg.get("base_lot_live", 0.01)
 
-    max_lot = sym_cfg.get("max_lot", 0.01)
-
     # Apply adaptive learning (only reduces, never increases)
     try:
-        adaptive       = AdaptiveLearning()
+        adaptive = AdaptiveLearning()
         lot_multiplier = adaptive.get_adaptations().get("lot_multiplier", 1.0)
     except Exception:
         lot_multiplier = 1.0
 
-    lot = base_lot * lot_multiplier
-    lot = max(0.01, min(max_lot, round(lot, 2)))
+    try:
+        lot = float(base_lot) * float(lot_multiplier)
+    except (TypeError, ValueError, OverflowError):
+        logger.error("[LOT SIZE] Invalid base/adaptive lot; refusing candidate")
+        return 0.0
+    if not math.isfinite(lot):
+        logger.error("[LOT SIZE] Non-finite base/adaptive lot; refusing candidate")
+        return 0.0
 
-    return lot
+    return round(max(min_lot, min(max_lot, round(lot, 2))), 2)
 
 
 def _closed_bar_data_timestamp(value, timeframe_seconds: int = 300):

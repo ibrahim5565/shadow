@@ -6,13 +6,16 @@ and across varying account equity levels ($1,000 to $10,000).
 
 import sys
 import unittest
+import math
 from pathlib import Path
 
 # Add project root to sys.path
 BASE_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
+from config import settings as cfg
 from modules.risk_manager import RiskManager
+from brain.brain import _calc_lot
 
 
 class MockGateway:
@@ -31,42 +34,61 @@ class TestPositionSizing(unittest.TestCase):
         self.gateway = MockGateway(equity=1000.0)
         self.rm = RiskManager(self.gateway)
 
-    def test_constant_dollar_risk_across_sl_distances(self):
-        """
-        Asserts that a 500-point SL trade risks the exact same dollar amount as a 150-point SL trade.
-        Formula: Dollar Risk = Lot Size * SL Points * Point_Value_Per_Lot
-        """
+    def test_position_size_respects_symbol_and_global_lot_caps(self):
+        """Computed risk may undershoot the target when the configured lot cap binds."""
         equity = 1000.0
-        risk_pct = 0.01  # 1% target = $10.00 risk
-        target_risk_usd = equity * risk_pct  # $10.00
+        risk_pct = 0.01
+        target_risk_usd = equity * risk_pct
+        symbol_cfg = cfg.get_symbol_config("XAUUSD")
+        max_allowed_lot = min(
+            float(cfg.MAX_LOT),
+            float(symbol_cfg.get("max_lot", cfg.MAX_LOT)),
+        )
+        min_lot = float(symbol_cfg.get("min_lot", 0.01))
 
         sl_distances = [150, 200, 250, 300, 350, 400, 450, 500]
-        calculated_risks = []
-
         for sl in sl_distances:
-            lot = self.rm.calculate_position_size(
-                symbol="XAUUSD",
-                sl_points=sl,
-                equity=equity,
-                risk_pct=risk_pct
-            )
-            # Dollar risk = lot * sl_points * 1.0 ($1 per point per 1.0 lot)
-            actual_dollar_risk = lot * sl * 1.0
-            calculated_risks.append((sl, lot, actual_dollar_risk))
-            print(f"SL: {sl}pts -> Lot: {lot:.2f} -> Actual Dollar Risk: ${actual_dollar_risk:.2f} (Target: ${target_risk_usd:.2f})")
+            with self.subTest(sl_points=sl):
+                lot = self.rm.calculate_position_size(
+                    symbol="XAUUSD", sl_points=sl, equity=equity, risk_pct=risk_pct
+                )
+                raw_lot = target_risk_usd / sl
+                floored_raw = math.floor(raw_lot * 100.0) / 100.0
+                expected_lot = round(max(min_lot, min(max_allowed_lot, floored_raw)), 2)
+                actual_risk = lot * sl
 
-        # Assert all calculated risks stay <= target risk (never overshooting) and within 1 lot step quantization ($2.50)
-        for sl, lot, risk in calculated_risks:
-            self.assertLessEqual(
-                risk,
-                target_risk_usd + 0.01,
-                msg=f"Risk for {sl}pt SL (${risk:.2f}) exceeded target dollar risk (${target_risk_usd:.2f})"
-            )
-            self.assertGreaterEqual(
-                risk,
-                target_risk_usd - 3.50,
-                msg=f"Risk for {sl}pt SL (${risk:.2f}) fell too far below target dollar risk (${target_risk_usd:.2f})"
-            )
+                self.assertEqual(lot, expected_lot)
+                self.assertLessEqual(lot, max_allowed_lot)
+                self.assertLessEqual(actual_risk, target_risk_usd + 0.01)
+
+    def test_active_decision_lot_helper_caps_manual_override(self):
+        symbol_cfg = cfg.get_symbol_config("XAUUSD")
+        max_allowed_lot = min(
+            float(cfg.MAX_LOT),
+            float(symbol_cfg.get("max_lot", cfg.MAX_LOT)),
+        )
+
+        class ManualOverride:
+            lot_override = max_allowed_lot * 100.0
+
+        lot = _calc_lot(symbol_cfg, ManualOverride())
+        self.assertEqual(lot, max_allowed_lot)
+        self.assertLessEqual(lot, max_allowed_lot)
+
+    def test_manual_lot_override_is_also_capped(self):
+        symbol_cfg = cfg.get_symbol_config("XAUUSD")
+        max_allowed_lot = min(
+            float(cfg.MAX_LOT),
+            float(symbol_cfg.get("max_lot", cfg.MAX_LOT)),
+        )
+        self.rm.lot_override = max_allowed_lot * 100.0
+        lot = self.rm.calculate_position_size(
+            symbol="XAUUSD", sl_points=250, equity=5000.0
+        )
+        self.assertEqual(lot, max_allowed_lot)
+        self.assertLessEqual(lot, max_allowed_lot)
+
+
 
     def test_constant_dollar_risk_across_equity_levels(self):
         """
@@ -91,23 +113,26 @@ class TestPositionSizing(unittest.TestCase):
                 msg=f"Risk for Equity ${eq} (${actual_risk:.2f}) exceeded target (${target_usd:.2f})"
             )
 
-    def test_fixed_dollar_risk_override(self):
-        """
-        Asserts fixed dollar risk parameter overrides equity risk_pct.
-        """
-        fixed_risk = 25.0  # $25 fixed risk
+    def test_fixed_dollar_risk_override_respects_max_lot_cap(self):
+        """A fixed-risk target cannot override the configured per-trade volume ceiling."""
+        fixed_risk = 25.0
         sl_points = 250
+        symbol_cfg = cfg.get_symbol_config("XAUUSD")
+        max_allowed_lot = min(
+            float(cfg.MAX_LOT),
+            float(symbol_cfg.get("max_lot", cfg.MAX_LOT)),
+        )
 
         lot = self.rm.calculate_position_size(
             symbol="XAUUSD",
             sl_points=sl_points,
             equity=5000.0,
-            fixed_risk_usd=fixed_risk
+            fixed_risk_usd=fixed_risk,
         )
-        actual_risk = lot * sl_points * 1.0
-        print(f"Fixed Risk Target: ${fixed_risk:.2f} | SL: {sl_points}pts -> Lot: {lot:.2f} -> Actual Risk: ${actual_risk:.2f}")
-        self.assertEqual(lot, 0.10)
-        self.assertEqual(actual_risk, 25.0)
+        actual_risk = lot * sl_points
+        self.assertEqual(lot, max_allowed_lot)
+        self.assertLessEqual(lot, max_allowed_lot)
+        self.assertLessEqual(actual_risk, fixed_risk)
 
 
 if __name__ == "__main__":

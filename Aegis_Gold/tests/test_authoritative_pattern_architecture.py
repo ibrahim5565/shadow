@@ -42,7 +42,9 @@ pytest.importorskip("MetaTrader5", reason="MetaTrader5 package is unavailable on
 
 # Add project root to sys.path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from edge_evidence_test_support import synthetic_edge_evidence_patch
 from brain.brain import (
     get_pattern_entry_signal,
     _decide_impl,
@@ -64,6 +66,9 @@ class MockBigPatternResult:
 class TestAuthoritativePatternArchitecture(unittest.TestCase):
     
     def setUp(self):
+        # Test-only evidence lets these tests exercise downstream authorization.
+        self._edge_evidence_patch = synthetic_edge_evidence_patch()
+        self._edge_evidence_patch.start()
         # Reset candle caches before each test
         if hasattr(_decide_impl, "_analyzed_candles"):
             _decide_impl._analyzed_candles.clear()
@@ -71,6 +76,9 @@ class TestAuthoritativePatternArchitecture(unittest.TestCase):
             _decide_impl._traded_candles.clear()
         if hasattr(_decide_impl, "_processed_candles"):
             _decide_impl._processed_candles.clear()
+
+    def tearDown(self):
+        self._edge_evidence_patch.stop()
 
     # ═══════════════════════════════════════════════════════════
     # 1. INDIVIDUAL PATTERN TESTS

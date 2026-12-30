@@ -8,6 +8,9 @@ import time
 import json
 import math
 import logging
+import tempfile
+import threading
+from contextlib import contextmanager
 from collections import deque
 from datetime import datetime, timezone
 
@@ -16,6 +19,94 @@ from config import settings as cfg
 
 logger = logging.getLogger("aegis.risk")
 LOCKFILE = os.path.join(os.path.dirname(__file__), "..", "data", "lockfile.json")
+
+
+DAILY_ORDER_COUNTER_FILE = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "data", "daily_order_counter.json")
+)
+SYMBOL_STOP_OUT_COOLDOWNS_FILE = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "data", "symbol_stopout_cooldowns.json")
+)
+
+
+_STATE_FILE_THREAD_LOCKS = {}
+_STATE_FILE_THREAD_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def _exclusive_state_file_lock(lock_path: str):
+    """Serialize same-process threads and other processes on the same state path."""
+    normalized_path = os.path.normcase(os.path.abspath(lock_path))
+    with _STATE_FILE_THREAD_LOCKS_GUARD:
+        thread_lock = _STATE_FILE_THREAD_LOCKS.setdefault(
+            normalized_path, threading.Lock()
+        )
+
+    # The local mutex is necessary on Windows because OS byte-range locks are
+    # not a sufficient same-process thread mutex. Keep the OS lock as the
+    # inter-process coordination layer.
+    with thread_lock:
+        os.makedirs(os.path.dirname(normalized_path), exist_ok=True)
+        handle = open(normalized_path, "a+b")
+        locked = False
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"\\0")
+                    handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            locked = True
+            yield
+        finally:
+            if locked:
+                if os.name == "nt":
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
+
+
+def _atomic_write_json(path: str, payload: dict) -> None:
+    """Atomically replace a JSON state file in the same directory."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, temporary_path = tempfile.mkstemp(
+        prefix=os.path.basename(path) + ".",
+        suffix=".tmp",
+        dir=parent,
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+        if os.name != "nt":
+            try:
+                dir_fd = os.open(parent, os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                # The file replacement is already atomic; directory fsync is best-effort.
+                pass
+    except Exception:
+        try:
+            if os.path.exists(temporary_path):
+                os.remove(temporary_path)
+        except OSError:
+            pass
+        raise
 
 
 class RiskManager:
@@ -28,6 +119,10 @@ class RiskManager:
         # Daily state
         self.start_equity        : float = 0.0
         self.daily_trades        : int   = 0
+        self.daily_order_counter_path = DAILY_ORDER_COUNTER_FILE
+        self.symbol_stopout_cooldowns_path = SYMBOL_STOP_OUT_COOLDOWNS_FILE
+        self._daily_order_state_healthy = True
+        self._symbol_cooldown_write_failed = False
         self.session_trades      : dict  = {"ASIAN": 0, "LONDON": 0, "NY": 0, "OVERLAP": 0}
         self.today_date          : str   = ""
         self.today_wins          : int   = 0
@@ -72,6 +167,178 @@ class RiskManager:
         self._cvar_alert_sent: bool = False       # prevent duplicate Telegram alerts per session
         self._partial_taken_tickets: set = set()   # set of ticket IDs where partial TP was taken
 
+    # ── Durable entry-risk state ───────────────────────────────
+
+    @staticmethod
+    def _utc_date_string() -> str:
+        return datetime.now(timezone.utc).date().isoformat()
+
+    def _load_daily_order_state_locked(self):
+        """Read daily order reservations while caller holds the counter lock."""
+        path = self.daily_order_counter_path
+        today = self._utc_date_string()
+        if not os.path.exists(path):
+            return {"version": 1, "utc_date": today, "reserved_orders": 0}
+
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                state = json.load(handle)
+            if not isinstance(state, dict) or state.get("version") != 1:
+                return None
+            stored_date = state.get("utc_date")
+            if not isinstance(stored_date, str):
+                return None
+            parsed_date = datetime.strptime(stored_date, "%Y-%m-%d").date().isoformat()
+            count = state.get("reserved_orders")
+            if type(count) is not int or count < 0:
+                return None
+            if parsed_date > today:
+                logger.critical("[RISK GATE] Daily order counter date is in the future; blocking entries")
+                return None
+            if parsed_date < today:
+                state = {"version": 1, "utc_date": today, "reserved_orders": 0}
+                _atomic_write_json(path, state)
+            return state
+        except Exception as exc:
+            logger.critical("[RISK GATE] Daily order counter unreadable; blocking entries: %s", exc)
+            return None
+
+    def _read_daily_order_state(self):
+        try:
+            lock_path = self.daily_order_counter_path + ".lock"
+            with _exclusive_state_file_lock(lock_path):
+                state = self._load_daily_order_state_locked()
+            if state is None:
+                self._daily_order_state_healthy = False
+                self.daily_trades = -1
+                return None
+            self._daily_order_state_healthy = True
+            self.daily_trades = state["reserved_orders"]
+            return state
+        except Exception as exc:
+            logger.critical("[RISK GATE] Daily order counter lock/read failed; blocking entries: %s", exc)
+            self._daily_order_state_healthy = False
+            self.daily_trades = -1
+            return None
+
+    def reserve_daily_order(self) -> bool:
+        """Atomically persist one UTC-day order reservation before MT5 dispatch.
+
+        Reservations are intentionally not rolled back on broker rejection or an
+        uncertain response: the safety counter counts attempted dispatches.
+        """
+        try:
+            lock_path = self.daily_order_counter_path + ".lock"
+            with _exclusive_state_file_lock(lock_path):
+                state = self._load_daily_order_state_locked()
+                if state is None:
+                    self._daily_order_state_healthy = False
+                    self.daily_trades = -1
+                    return False
+
+                limit = int(getattr(cfg, "MAX_DAILY_TRADES", 0))
+                if limit <= 0 or state["reserved_orders"] >= limit:
+                    self._daily_order_state_healthy = True
+                    self.daily_trades = state["reserved_orders"]
+                    return False
+
+                state["reserved_orders"] += 1
+                _atomic_write_json(self.daily_order_counter_path, state)
+                self.daily_trades = state["reserved_orders"]
+                self._daily_order_state_healthy = True
+                return True
+        except Exception as exc:
+            logger.critical("[RISK GATE] Could not atomically reserve daily order; blocking dispatch: %s", exc)
+            self._daily_order_state_healthy = False
+            self.daily_trades = -1
+            return False
+
+    def _load_symbol_cooldowns_locked(self):
+        """Read symbol stop-out cooldowns while caller holds the state lock."""
+        path = self.symbol_stopout_cooldowns_path
+        if not os.path.exists(path):
+            return {"version": 1, "symbols": {}}
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                state = json.load(handle)
+            if not isinstance(state, dict) or state.get("version") != 1:
+                return None
+            symbols = state.get("symbols")
+            if not isinstance(symbols, dict):
+                return None
+            for symbol, record in symbols.items():
+                if not isinstance(symbol, str) or not symbol or not isinstance(record, dict):
+                    return None
+                until = record.get("cooldown_until_utc")
+                stopped_at = record.get("last_stopout_utc")
+                if (
+                    not isinstance(until, (int, float)) or isinstance(until, bool)
+                    or not math.isfinite(float(until)) or float(until) < 0
+                    or not isinstance(stopped_at, (int, float)) or isinstance(stopped_at, bool)
+                    or not math.isfinite(float(stopped_at)) or float(stopped_at) < 0
+                ):
+                    return None
+            return state
+        except Exception as exc:
+            logger.critical("[RISK GATE] Symbol stop-out cooldown state unreadable; blocking entries: %s", exc)
+            return None
+
+    def _read_symbol_cooldowns(self):
+        try:
+            lock_path = self.symbol_stopout_cooldowns_path + ".lock"
+            with _exclusive_state_file_lock(lock_path):
+                state = self._load_symbol_cooldowns_locked()
+            return state
+        except Exception as exc:
+            logger.critical("[RISK GATE] Symbol cooldown lock/read failed; blocking entries: %s", exc)
+            return None
+
+    def symbol_stopout_cooldown_left(self, symbol: str, now: Optional[float] = None):
+        """Return seconds remaining, or None when cooldown state cannot be trusted."""
+        state = self._read_symbol_cooldowns()
+        if state is None:
+            return None
+        normalized_symbol = str(symbol or "").strip().upper()
+        if not normalized_symbol:
+            return None
+        record = state["symbols"].get(normalized_symbol)
+        if not record:
+            return 0.0
+        current_time = time.time() if now is None else float(now)
+        return max(0.0, float(record["cooldown_until_utc"]) - current_time)
+
+    def record_symbol_stopout(self, symbol: str, now: Optional[float] = None) -> bool:
+        """Persist a symbol-specific cooldown after a realized losing close."""
+        normalized_symbol = str(symbol or "").strip().upper()
+        if not normalized_symbol:
+            self._symbol_cooldown_write_failed = True
+            logger.critical("[RISK GATE] Stop-out symbol missing; blocking entries")
+            return False
+        current_time = time.time() if now is None else float(now)
+        try:
+            duration = float(getattr(cfg, "COOLDOWN_AFTER_LOSS_SEC", 900))
+            if not math.isfinite(duration) or duration < 0:
+                raise ValueError("COOLDOWN_AFTER_LOSS_SEC must be finite and non-negative")
+
+            lock_path = self.symbol_stopout_cooldowns_path + ".lock"
+            with _exclusive_state_file_lock(lock_path):
+                state = self._load_symbol_cooldowns_locked()
+                if state is None:
+                    raise ValueError("existing symbol cooldown state is unreadable")
+                state["symbols"][normalized_symbol] = {
+                    "last_stopout_utc": current_time,
+                    "cooldown_until_utc": current_time + duration,
+                }
+                _atomic_write_json(self.symbol_stopout_cooldowns_path, state)
+            self._symbol_cooldown_write_failed = False
+            return True
+        except Exception as exc:
+            self._symbol_cooldown_write_failed = True
+            logger.critical("[RISK GATE] Failed to persist %s stop-out cooldown; blocking entries: %s",
+                            normalized_symbol, exc)
+            return False
+
+
     # ── Telegram ──────────────────────────────────────────────
 
     def set_telegram_callback(self, fn):
@@ -88,7 +355,8 @@ class RiskManager:
     def init_daily(self, equity: float):
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self.start_equity       = equity
-        self.daily_trades       = 0
+        daily_state = self._read_daily_order_state()
+        self.daily_trades = daily_state["reserved_orders"] if daily_state is not None else -1
         self.today_wins         = 0
         self.today_losses       = 0
         self.consecutive_losses = 0
@@ -254,7 +522,7 @@ class RiskManager:
 
     # ── LAYER 4: Consecutive Loss Pause ───────────────────────
 
-    def on_trade_close(self, pnl_usd: float):
+    def on_trade_close(self, pnl_usd: float, symbol: str = ""):
         """Update risk outcomes from realized net P&L in account currency (USD).
 
         The same net-USD series feeds CVaR, whose configured limit is also USD.
@@ -277,7 +545,23 @@ class RiskManager:
         elif pnl_usd < 0:
             self.consecutive_losses += 1
             self.today_losses       += 1
-            self.last_loss_time     = time.time()  # Track loss time for cooldown
+            self.last_loss_time     = time.time()  # Track loss time for global cooldown
+            if not self.record_symbol_stopout(symbol):
+                # A failed per-symbol cooldown write must survive a process restart.
+                # Reuse the existing fail-closed risk lock; if even this write fails,
+                # the in-memory stop remains active and the cooldown file stays unreadable.
+                self.stop_today = True
+                if self._create_lockfile(reason="symbol_stopout_persistence_failed"):
+                    self._alert(
+                        f"[RISK GATE] Could not persist {symbol or 'UNKNOWN'} stop-out cooldown. "
+                        "A persistent risk lock was written; entries remain blocked."
+                    )
+                else:
+                    self._alert(
+                        f"[RISK GATE] Could not persist {symbol or 'UNKNOWN'} stop-out cooldown "
+                        "or its fail-closed risk lock. Entries remain blocked in memory; "
+                        "do not restart until storage is repaired."
+                    )
             if self.consecutive_losses >= cfg.MAX_CONSECUTIVE_LOSSES:
                 self.is_paused = True
                 self.pause_until = time.time() + cfg.COOLDOWN_AFTER_CONSEC_LOSSES
@@ -311,7 +595,10 @@ class RiskManager:
         return self.session_trades.get(session, 0) < limits.get(session, 10)
 
     def daily_trades_ok(self) -> bool:
-        return self.daily_trades < cfg.MAX_DAILY_TRADES
+        state = self._read_daily_order_state()
+        if state is None:
+            return False
+        return state["reserved_orders"] < cfg.MAX_DAILY_TRADES
 
     # ── LAYER 6: Structural Break-Even & Partial TP Monitor ──────
 
@@ -433,6 +720,24 @@ class RiskManager:
         if self.is_locked() or self.stop_today or self.manual_pause or self.is_paused:
             return False
 
+        if self._symbol_cooldown_write_failed:
+            logger.critical("[RISK GATE] Symbol cooldown persistence previously failed; blocking entries")
+            return False
+        if symbol:
+            symbol_cooldown_left = self.symbol_stopout_cooldown_left(symbol)
+            if symbol_cooldown_left is None:
+                logger.critical("[RISK GATE] Symbol cooldown state unavailable; blocking entries")
+                return False
+            if symbol_cooldown_left > 0:
+                logger.warning("[RISK GATE] %s stop-out cooldown active for %.1fs; blocking entry",
+                               symbol, symbol_cooldown_left)
+                return False
+        elif self._read_symbol_cooldowns() is None:
+            # A caller without symbol context may not bypass a corrupt global
+            # cooldown state; entry paths should provide their concrete symbol.
+            logger.critical("[RISK GATE] Symbol cooldown state unavailable; blocking entries")
+            return False
+
         try:
             current_equity = float(current_equity)
         except (TypeError, ValueError):
@@ -500,7 +805,8 @@ class RiskManager:
         return True
 
     def on_trade_open(self, session: str, ticket: int, direction: str = "", symbol: str = ""):
-        self.daily_trades += 1
+        # The durable daily order count was reserved before MT5 order_send.
+        # This callback tracks filled positions and session statistics only.
         self.session_trades[session] = self.session_trades.get(session, 0) + 1
         self.open_trade_times[ticket] = time.time()
         self.trade_timestamps.append(time.time())
@@ -523,10 +829,11 @@ class RiskManager:
         fixed_risk_usd: float = 0.0
     ) -> float:
         """
-        Computes lot size to target a CONSTANT dollar-risk per trade.
+        Computes a target-risk lot size subject to symbol/global hard caps.
         Formula: Lot = Target_Dollar_Risk / (SL_points * Point_Value_Per_Lot)
 
-        INVARIANT: A trade with a 500-point SL risks the exact same dollar amount as a trade with a 150-point SL.
+        When a configured volume cap binds, realized risk intentionally falls
+        below the target; the sizing function never raises volume above the cap.
 
         Args:
             symbol: Trading symbol (e.g. "XAUUSD")
@@ -538,12 +845,30 @@ class RiskManager:
         Returns:
             Lot size rounded to 2 decimal places, clamped between min_lot and max_lot.
         """
-        if getattr(self, "lot_override", 0.0) > 0.0:
-            return self.lot_override
-
         sym_cfg = cfg.get_symbol_config(symbol)
-        min_lot = sym_cfg.get("min_lot", 0.01)
-        max_lot = getattr(cfg, "MAX_LOT", 1.0)
+        min_lot = float(sym_cfg.get("min_lot", 0.01))
+        max_lot = min(
+            float(sym_cfg.get("max_lot", getattr(cfg, "MAX_LOT", 1.0))),
+            float(getattr(cfg, "MAX_LOT", 1.0)),
+        )
+        if min_lot <= 0 or max_lot < min_lot:
+            logger.error("[RISK] Invalid configured lot bounds for %s; rejecting size", symbol)
+            return 0.0
+
+        try:
+            requested_override = float(getattr(self, "lot_override", 0.0) or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+        if not math.isfinite(requested_override):
+            return 0.0
+        if requested_override > 0.0:
+            capped_override = round(max(min_lot, min(max_lot, requested_override)), 2)
+            if capped_override != requested_override:
+                logger.warning(
+                    "[RISK] Manual lot override %.4f capped to %.2f for %s",
+                    requested_override, capped_override, symbol,
+                )
+            return capped_override
 
         if equity <= 0.0:
             if self.gateway:

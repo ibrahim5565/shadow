@@ -6,6 +6,7 @@ import sys
 # Add project root to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from config import settings as cfg
 from modules.risk_manager import RiskManager
 
 class MockPosition:
@@ -46,29 +47,29 @@ class TestProfitFactorRecovery(unittest.TestCase):
         self.gateway.close_partial_position.assert_not_called()
 
     def test_breakeven_and_partial_tp_at_1r(self):
-        """Verify break-even and partial TP trigger when profit reaches 1.0R (200 points)."""
-        pos = MockPosition(symbol="XAUUSD", pos_type=0, price_open=2000.0, sl=1998.0, tp=2005.0, volume=0.10)
-        # Set price_current to 2002.0 (200 points gain = 1.0R)
+        """Verify break-even and partial TP remain disabled even at 1.0R."""
+        self.assertFalse(cfg.BREAKEVEN_ENABLED)
+        pos = MockPosition(symbol="XAUUSD", pos_type=0, price_open=2000.0,
+                           sl=1998.0, tp=2005.0, volume=0.10)
         pos.price_current = 2002.0
-        
-        self.risk_mgr.check_breakeven(pos)
-        
-        # Verify partial TP closed 50% (0.05 lots out of 0.10)
-        self.gateway.close_partial_position.assert_called_once_with(pos, 0.05)
-        # Verify SL was moved to breakeven + buffer (2000.10)
-        self.gateway.modify_sl.assert_called_once_with(1001, "XAUUSD", 2000.10)
 
-    def test_trailing_stop_activates_at_1_2r(self):
-        """Verify trailing stop activates after profit reaches 1.2R."""
-        pos = MockPosition(symbol="XAUUSD", pos_type=0, price_open=2000.0, sl=1998.0, tp=2005.0, volume=0.05)
-        # Initial SL distance = 200 points (2.00 Gold)
-        # 1.2R trigger = 240 points gain (price = 2002.40)
+        self.risk_mgr.check_breakeven(pos)
+
+        self.gateway.close_partial_position.assert_not_called()
+        self.gateway.modify_sl.assert_not_called()
+
+
+    def test_trailing_stop_remains_disabled_even_after_trigger(self):
+        """Verify trailing stop remains disabled when profit exceeds 1.2R."""
+        self.assertFalse(cfg.TRAILING_STOP_ENABLED)
+        pos = MockPosition(symbol="XAUUSD", pos_type=0, price_open=2000.0,
+                           sl=1998.0, tp=2005.0, volume=0.05)
         pos.price_current = 2002.50
-        
+
         self.risk_mgr.check_trailing_stop(pos)
-        
-        # 0.8R trailing distance = 160 points behind current price (2002.50 - 1.60 = 2000.90)
-        self.gateway.modify_sl.assert_called_once_with(1001, "XAUUSD", 2000.90)
+
+        self.gateway.modify_sl.assert_not_called()
+
 
     def test_atr_scaled_sl_tp_guarantees_2r_minimum(self):
         """Verify atr_scaled_sl_tp enforces minimum 2.0R TP:SL ratio floor."""

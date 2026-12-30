@@ -22,14 +22,19 @@ class TestDemoRiskGates(unittest.TestCase):
             "equity": 10000.0,
         }
         self.risk = RiskManager(self.gateway)
+        self._temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp_dir.cleanup)
+        self.risk.symbol_stopout_cooldowns_path = os.path.join(
+            self._temp_dir.name, "symbol_stopout_cooldowns.json"
+        )
 
     def test_demo_account_does_not_bypass_consecutive_loss_pause(self):
         import config.settings as cfg
         original = cfg.MAX_CONSECUTIVE_LOSSES
         try:
             cfg.MAX_CONSECUTIVE_LOSSES = 2
-            self.risk.on_trade_close(-10.0)
-            self.risk.on_trade_close(-10.0)
+            self.risk.on_trade_close(-10.0, symbol="XAUUSD")
+            self.risk.on_trade_close(-10.0, symbol="XAUUSD")
             self.assertTrue(self.risk.is_paused)
         finally:
             cfg.MAX_CONSECUTIVE_LOSSES = original

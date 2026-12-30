@@ -4,6 +4,7 @@ Unit Tests — AEGIS GOLD AI: Fix Breakeven-Exit Trailing Logic + Shadow Auditor
 
 import unittest
 from dataclasses import dataclass
+from config import settings as cfg
 from modules.risk_manager import RiskManager
 from brain.shadow_auditor import ShadowAuditor
 
@@ -94,8 +95,9 @@ class TestBreakevenTrailingFix(unittest.TestCase):
         self.assertEqual(len(self.gateway.modified_sl_calls), 0,
                          "Pro Trend position with profit < 1.5R should NOT move SL to breakeven (Aug-6 fix)")
 
-    def test_pro_trend_profit_above_1_5r_triggers_breakeven(self):
-        """Test that Pro Trend positions with profit >= 1.5R DO move SL to breakeven."""
+    def test_pro_trend_profit_above_1_5r_still_does_not_modify_sl(self):
+        """Even above the old 1.5R trigger, breakeven remains disabled by config."""
+        self.assertFalse(cfg.BREAKEVEN_ENABLED)
         # Pro Trend BUY position with 300 pts SL, and 460 pts profit (1.53R > 1.5R)
         pos = MockPosition(
             ticket=1004,
@@ -109,11 +111,10 @@ class TestBreakevenTrailingFix(unittest.TestCase):
         )
 
         self.risk_mgr.check_breakeven(pos)
-        self.assertEqual(len(self.gateway.modified_sl_calls), 1,
-                         "Pro Trend position with profit >= 1.5R MUST trigger breakeven")
-        ticket, symbol, new_sl = self.gateway.modified_sl_calls[0]
-        self.assertEqual(ticket, 1004)
-        self.assertEqual(new_sl, 2000.10)  # Open + 10 pts buffer
+        self.assertEqual(
+            self.gateway.modified_sl_calls, [],
+            "Pro Trend position must not modify SL while breakeven is disabled",
+        )
 
     def test_shadow_auditor_data_filtering_and_sample_guard(self):
         """Test that ShadowAuditor strictly isolates dual_tier_v1 trades and displays INSUFFICIENT SAMPLE for N < 30."""

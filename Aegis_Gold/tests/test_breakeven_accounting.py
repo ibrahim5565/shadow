@@ -26,21 +26,23 @@ def test_positive_close_counts_as_win_and_resets_loss_streak():
     assert risk.today_losses == 0
 
 
-def test_negative_close_counts_as_loss():
+def test_negative_close_counts_as_loss(tmp_path):
     risk = RiskManager(gateway=None)
+    risk.symbol_stopout_cooldowns_path = str(tmp_path / "symbol_stopout_cooldowns.json")
 
-    risk.on_trade_close(-1.0)
+    risk.on_trade_close(-1.0, symbol="XAUUSD")
 
     assert risk.consecutive_losses == 1
     assert risk.today_wins == 0
     assert risk.today_losses == 1
 
 
-def test_risk_outcome_uses_net_usd_pnl_and_not_price_points():
+def test_risk_outcome_uses_net_usd_pnl_and_not_price_points(tmp_path):
     risk = RiskManager(gateway=None)
+    risk.symbol_stopout_cooldowns_path = str(tmp_path / "symbol_stopout_cooldowns.json")
 
     # A positive price move can still be a net loss after trading costs.
-    risk.on_trade_close(-0.25)
+    risk.on_trade_close(-0.25, symbol="EURUSD")
     assert risk.consecutive_losses == 1
     assert risk.today_losses == 1
     assert risk.today_wins == 0

@@ -18,6 +18,9 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+sys.path.insert(0, str(Path(__file__).parent))
+from edge_evidence_test_support import synthetic_edge_evidence_patch
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import brain.brain as brain_mod
@@ -139,15 +142,16 @@ def _run_case(candles, risk_mgr, spread):
                 c["time"] = base + i
         return out
 
-    with _trace_capture() as records:
-        traced = _decide_impl(
-            [], _fresh(), account, risk_mgr,
-            "LONDON", spread, 0.01, "XAUUSD")
-    with patch.object(brain_mod, "_emit_decision_trace",
-                       lambda *a, **k: None):
-        silenced = _decide_impl(
-            [], _fresh(), account, risk_mgr,
-            "LONDON", spread, 0.01, "XAUUSD")
+    with synthetic_edge_evidence_patch():
+        with _trace_capture() as records:
+            traced = _decide_impl(
+                [], _fresh(), account, risk_mgr,
+                "LONDON", spread, 0.01, "XAUUSD")
+        with patch.object(brain_mod, "_emit_decision_trace",
+                           lambda *a, **k: None):
+            silenced = _decide_impl(
+                [], _fresh(), account, risk_mgr,
+                "LONDON", spread, 0.01, "XAUUSD")
     return traced, silenced, records
 
 

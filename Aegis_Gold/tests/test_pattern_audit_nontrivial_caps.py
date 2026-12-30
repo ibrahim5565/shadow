@@ -27,6 +27,7 @@ with per-day trades <= 5 and peak open positions <= 2 asserted.
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -185,6 +186,90 @@ def _replay(limits, df, patterns):
         counts["peak_open"] = max(counts["peak_open"],
                                   len(pos_sim.open_positions))
     return counts
+
+
+def test_275th_pattern_is_closed_bar_and_detector_has_no_lookahead():
+    """Identify detection #275 and prove it uses only its closed M5 candle history."""
+    np.random.seed(42)
+    base_time = 1700000000.0
+    data = []
+    price = 2500.0
+    for i in range(500):
+        price += np.random.uniform(-1, 1)
+        data.append({
+            "time": base_time + (i * 300),
+            "open": price - 0.5,
+            "high": price + 1.0,
+            "low": price - 1.5,
+            "close": price,
+            "spread": 20,
+        })
+    df = pd.DataFrame(data)
+
+    reset_pattern_state()
+    from brain import brain as brain_module
+    original_detector = brain_module.get_pattern_entry_signal
+    observed_windows = {}
+
+    def _capture_window(candles, *args, **kwargs):
+        times = [float(value) for value in candles["time"].tolist()]
+        window_end = times[-1]
+        observed_windows[window_end] = {
+            "minimum_time": min(times),
+            "maximum_time": max(times),
+            "row_count": len(times),
+            "is_closed_only": kwargs.get("is_closed_only"),
+        }
+        return original_detector(candles, *args, **kwargs)
+
+    with patch.object(
+        brain_module, "get_pattern_entry_signal", side_effect=_capture_window
+    ):
+        patterns = detect_patterns_closed_candles_only(
+            candles=df, symbol="XAUUSD", point=0.01, timeframe="M5"
+        )
+
+    assert len(patterns) == 275, (
+        f"diagnostic expected 275 detections to inspect #275, got {len(patterns)}"
+    )
+    ordered = sorted(patterns, key=lambda pattern: pattern.candle_index)
+    pattern_275 = ordered[274]
+    candle_index = int(pattern_275.candle_index)
+    assert 0 <= candle_index < len(df), f"invalid #275 candle index: {candle_index}"
+
+    source_row = df.iloc[candle_index]
+    candle_open_time = float(source_row["time"])
+    expected_close_time = candle_open_time + 300.0
+    next_open_time = (
+        float(df.iloc[candle_index + 1]["time"])
+        if candle_index + 1 < len(df)
+        else None
+    )
+    closed_by_following_bar = (
+        next_open_time is not None and next_open_time >= expected_close_time
+    )
+    assert float(pattern_275.timestamp) == candle_open_time
+
+    # The pattern function's final input window must end on this candle,
+    # contain no timestamp beyond it, and be explicitly marked closed-only.
+    evidence = observed_windows.get(candle_open_time)
+    assert evidence is not None, "no pattern-detector input window was captured for #275"
+    assert evidence["maximum_time"] == candle_open_time
+    assert evidence["minimum_time"] <= candle_open_time
+    assert evidence["row_count"] <= 51
+    assert evidence["is_closed_only"] is True
+
+    print(
+        "[PATTERN_275_AUDIT] "
+        f"index={candle_index} "
+        f"timestamp={candle_open_time:.0f} "
+        f"closed_at={expected_close_time:.0f} "
+        f"next_bar_open={next_open_time if next_open_time is not None else 'NONE'} "
+        f"direction={pattern_275.direction} "
+        f"name={pattern_275.pattern_name!r} "
+        f"window_max={evidence['maximum_time']:.0f} "
+        f"no_lookahead=True closed_by_next_bar={closed_by_following_bar}"
+    )
 
 
 def test_nontrivial_caps_funnel_equivalence():

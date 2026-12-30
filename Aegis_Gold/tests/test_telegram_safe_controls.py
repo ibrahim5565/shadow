@@ -52,6 +52,21 @@ class TestTelegramSafeControls(unittest.TestCase):
         self.assertEqual(len(self.stopped), 1)
         self.assertNotIn("All positions closed", self.messages[-1])
 
+    def test_closed_broker_state_is_reported_as_closed(self):
+        self.bot.on_close_all = lambda: {
+            "requested": 2,
+            "accepted": 2,
+            "not_accepted": 0,
+            "broker_state": "closed",
+            "remaining": 0,
+            "pre_query_ok": True,
+            "post_query_ok": True,
+        }
+        self.bot._cmd_close_all([])
+        self.assertIn("Broker verification: CLOSED", self.messages[-1])
+        self.assertIn("2/2", self.messages[-1])
+        self.assertIn("Stop-today lock: SAVED", self.messages[-1])
+
     def test_kill_switch_reports_stop_and_broker_state(self):
         self.bot._cmd_kill_switch([])
         self.assertIn("Broker verification: STILL OPEN", self.messages[-1])

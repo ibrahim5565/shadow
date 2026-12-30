@@ -95,26 +95,18 @@ class TestAllFourBugFixes(unittest.TestCase):
         self.assertIn(big_pat.bias, ["bearish", "neutral"])
 
     # ── ISSUE 2 VERIFICATION ──────────────────────────────────────
-    def test_issue2_scalp_profit_lock_moves_sl_to_breakeven(self):
-        """
-        Issue 2 Test: Create a scalp position with unrealized profit >= 50% of TP distance.
-        Assert check_breakeven modifies SL to breakeven + buffer.
-        """
+    def test_issue2_breakeven_remains_disabled_even_above_old_trigger(self):
+        """Breakeven and partial exits remain disabled until separately validated."""
+        self.assertFalse(cfg.BREAKEVEN_ENABLED)
         pos = MockPosition(
             ticket=555, symbol="XAUUSD", pos_type=0,
             price_open=2000.0, price_current=2020.0, sl=1985.0, tp=2040.0,
             pattern_tier="scalp"
         )
-        
-        # Run breakeven check
+
         self.risk_mgr.check_breakeven(pos, pattern_tier="scalp")
-        
-        # Verify SL was modified to breakeven + 10pt buffer (2000.10)
-        self.assertEqual(len(self.gateway.sl_modifications), 1)
-        ticket, symbol, new_sl = self.gateway.sl_modifications[0]
-        self.assertEqual(ticket, 555)
-        self.assertEqual(symbol, "XAUUSD")
-        self.assertGreater(new_sl, 2000.0)  # SL moved above entry (BE + buffer)
+
+        self.assertEqual(self.gateway.sl_modifications, [])
 
     # ── ISSUE 3 VERIFICATION ──────────────────────────────────────
     def test_issue3_cost_adjusted_ev_gate_and_min_tp(self):
@@ -165,8 +157,8 @@ class TestAllFourBugFixes(unittest.TestCase):
     # ── ISSUE 5 VERIFICATION ──────────────────────────────────────
     def test_issue5_pattern_confirmation_and_gate(self):
         """
-        Issue 5 Test: Verify that momentum signals without an SMC structural pattern
-        are vetoed with 'No confirmed SMC structural pattern', preventing noise trades.
+        This legacy fixture reaches the authorization gate without a measured edge
+        record. The hard evidence contract must block it before downstream approval.
         """
         from brain.brain import decide
 
@@ -195,7 +187,7 @@ class TestAllFourBugFixes(unittest.TestCase):
             spread=25.0
         )
         self.assertEqual(decision.action, "WAIT")
-        self.assertIn("No confirmed SMC structural pattern", decision.reason)
+        self.assertIn("WAIT_NO_EDGE_EVIDENCE", decision.reason)
 
 
 if __name__ == "__main__":

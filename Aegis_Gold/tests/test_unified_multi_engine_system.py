@@ -119,52 +119,30 @@ class TestUnifiedMultiEngineSystem(unittest.TestCase):
         self.assertGreaterEqual(vote["confidence"], 0.0)
 
     def test_rl_parameter_tuning_not_live_vote(self):
-        """Test that RL agent provides weight tuning parameters and updates weights without casting a live vote."""
+        """The current RL API returns regime-conditioned engine multipliers, not a direction vote."""
         rl_agent = AegisRLAgent()
-        weights = rl_agent.get_engine_weights(tier="scalp")
-        
-        self.assertIsInstance(weights, dict)
-        self.assertIn("quant", weights)
-        self.assertIn("ml_ensemble", weights)
-        self.assertIn("omega", weights)
-        self.assertIn("kronos", weights)
-        
-        # Verify weights sum close to 1.0
-        self.assertAlmostEqual(sum(weights.values()), 1.0, places=2)
+        weights = rl_agent.get_engine_weights(
+            regime="TRENDING_UP",
+            recent_outcomes=[],
+        )
 
-        # Test updating weights from trade outcome
-        outcome = {
-            "tier": "scalp",
-            "profit_usd": 25.0,
-            "direction": "BUY",
-            "engine_votes": {
-                "quant": {"direction": "bullish", "confidence": 0.8},
-                "ml_ensemble": {"direction": "bullish", "confidence": 0.7},
-                "omega": {"direction": "bearish", "confidence": 0.5},
-                "kronos": {"direction": "bullish", "confidence": 0.85}
-            }
+        expected_engines = {
+            "smc",
+            "kronos",
+            "quant_feature_engine",
+            "ml_ensemble",
+            "omega",
+            "unified_brain",
         }
-        rl_agent.update_engine_weights(outcome)
-        new_weights = rl_agent.get_engine_weights(tier="scalp")
-        self.assertIsInstance(new_weights, dict)
-        self.assertAlmostEqual(sum(new_weights.values()), 1.0, places=2)
+        self.assertEqual(set(weights), expected_engines)
+        for engine, weight in weights.items():
+            with self.subTest(engine=engine):
+                self.assertGreaterEqual(weight, 0.5)
+                self.assertLessEqual(weight, 2.0)
 
-    def test_weighted_consensus_calculation(self):
-        """Test weighted consensus score calculation logic."""
-        weights = {"quant": 0.25, "ml_ensemble": 0.25, "omega": 0.25, "kronos": 0.25}
-        votes = {
-            "quant": {"direction": "bullish", "confidence": 0.80},
-            "ml_ensemble": {"direction": "bullish", "confidence": 0.80},
-            "omega": {"direction": "bullish", "confidence": 0.75},
-            "kronos": {"direction": "bullish", "confidence": 0.85}
-        }
-        
-        target = "bullish"
-        agree_w = sum(weights[k] * votes[k]["confidence"] for k in weights if votes[k]["direction"] == target)
-        total_w = sum(weights.values())
-        consensus_score = agree_w / total_w
-        
-        self.assertGreaterEqual(consensus_score, 0.75)
+        # The meta-weighter supplies positive multipliers only; it does not
+        # normalize them as a directional vote or cast BUY/SELL.
+        self.assertFalse(any(isinstance(value, str) for value in weights.values()))
 
 
 if __name__ == "__main__":

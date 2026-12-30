@@ -23,7 +23,9 @@ from typing import Optional
 import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from edge_evidence_test_support import synthetic_edge_evidence_patch
 from brain.brain import get_pattern_signal, _decide_impl, Decision
 
 
@@ -45,9 +47,14 @@ class TestPatternOnlyEntry(unittest.TestCase):
     """Test suite for pattern-only entry system"""
     
     def setUp(self):
-        """Setup test fixtures"""
+        """Setup test fixtures with synthetic evidence for downstream entry-gate checks."""
         self.symbol = "XAUUSD"
         self.point = 0.01
+        self._edge_evidence_patch = synthetic_edge_evidence_patch()
+        self._edge_evidence_patch.start()
+
+    def tearDown(self):
+        self._edge_evidence_patch.stop()
         
     # ═══════════════════════════════════════════════════════════
     # TEST A: Bullish Engulfing → BUY
