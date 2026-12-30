@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from edge_evidence_test_support import synthetic_edge_evidence_patch
-from brain.brain import get_pattern_signal, _decide_impl, Decision
+from brain.brain import get_pattern_signal, _decide_impl, Decision, mark_candle_traded
 
 
 @dataclass
@@ -247,6 +247,10 @@ class TestPatternOnlyEntry(unittest.TestCase):
                 
                 if i == 0:
                     first_result = result
+                    if result.action == "TRADE":
+                        # Simulate MT5 confirming the first fill; the runtime
+                        # marks a candle traded only after this event.
+                        mark_candle_traded(self.symbol, candle_time)
                 elif result.reason == "CANDLE_ALREADY_PROCESSED":
                     duplicate_count += 1
         
@@ -305,6 +309,9 @@ class TestPatternOnlyEntry(unittest.TestCase):
                 
                 if result.action == "TRADE":
                     entry_count += 1
+                    if entry_count == 1:
+                        # Simulate the broker-confirmed first fill.
+                        mark_candle_traded(self.symbol, candle_time)
         
         self.assertLessEqual(entry_count, 1,
             "Should generate maximum 1 entry despite 100 tick updates")

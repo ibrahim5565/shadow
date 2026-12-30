@@ -42,6 +42,7 @@ from brain.brain import (
     decide,
     get_pattern_entry_signal,
     verify_direction_integrity,
+    mark_candle_traded,
 )
 from brain.decision_fusion import FusionResult
 from brain.authorization_builder import build_trade_authorization
@@ -472,6 +473,9 @@ class TestAuthorizationPreservesDirection(unittest.TestCase):
             timestamp=datetime.now(timezone.utc).isoformat(),
             data_timestamp=datetime.now(timezone.utc).isoformat(),
             causal_valid=True, risk_valid=True,
+            edge_evidence_id="TEST_ONLY_SYNTHETIC_OOS_EDGE",
+            cost_model_id="TEST_ONLY_SYNTHETIC_BROKER_COST_MODEL",
+            risk_usd=1.0,
         )
 
     def test_sell_authorization_preserves_sell(self):
@@ -564,10 +568,12 @@ class TestCandleDeduplicationAndNoHFT(unittest.TestCase):
 
     def _count_trades(self, iterations):
         trades = 0
+        candles = bearish_engulfing_candles()
+        signal_candle_time = candles[-2]["time"]
         for _ in range(iterations):
             dec = _decide_impl(
                 ticks=[{"bid": 2495.0, "ask": 2495.2}],
-                candles_m5=bearish_engulfing_candles(),
+                candles_m5=candles,
                 account={"balance": 10000.0, "equity": 10000.0},
                 risk_mgr=make_risk_mgr(),
                 session="LONDON",
@@ -577,6 +583,9 @@ class TestCandleDeduplicationAndNoHFT(unittest.TestCase):
             )
             if dec.action == "TRADE":
                 trades += 1
+                if trades == 1:
+                    # Simulate the broker-confirmed first fill before the next tick.
+                    mark_candle_traded("XAUUSD", signal_candle_time)
         return trades
 
     def test_100_ticks_same_candle_zero_additional_entries(self):
@@ -643,6 +652,8 @@ class TestCandleDeduplicationAndNoHFT(unittest.TestCase):
         )
         self.assertEqual(dec_trade.action, "TRADE")
         self.assertEqual(dec_trade.direction, "SELL")
+        # Simulate the broker-confirmed fill; decisions alone do not mark fills.
+        mark_candle_traded("XAUUSD", candles[-2]["time"])
         self.assertIn(candle_key, _decide_impl._traded_candles,
                       "An EXECUTED trade must mark the candle as TRADED")
 
@@ -654,6 +665,8 @@ class TestCandleDeduplicationAndNoHFT(unittest.TestCase):
             point=POINT, symbol="XAUUSD",
         )
         self.assertEqual(dec.action, "TRADE")
+        # Simulate MT5 confirming the first order before retrying the same candle.
+        mark_candle_traded("XAUUSD", bearish_engulfing_candles()[-2]["time"])
         dec2 = _decide_impl(
             ticks=[], candles_m5=bearish_engulfing_candles(),
             account={"balance": 10000.0, "equity": 10000.0},

@@ -50,7 +50,8 @@ from brain.brain import (
     _decide_impl,
     decide,
     Decision,
-    PatternEntry
+    PatternEntry,
+    mark_candle_traded,
 )
 from modules.mt5_gateway import MT5Gateway
 
@@ -443,6 +444,12 @@ class TestAuthoritativePatternArchitecture(unittest.TestCase):
             )
             if res.action == "TRADE":
                 trades += 1
+                if trades == 1:
+                    # A decision is not itself a fill. Simulate the broker
+                    # confirming the first fill before testing duplicate ticks.
+                    mark_candle_traded(
+                        "XAUUSD", candle_time - timedelta(minutes=5)
+                    )
             elif res.reason == "CANDLE_ALREADY_PROCESSED":
                 duplicates += 1
 

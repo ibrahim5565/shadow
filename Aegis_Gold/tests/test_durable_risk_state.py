@@ -178,9 +178,9 @@ class TestDurableRiskState(unittest.TestCase):
                        side_effect=OSError("simulated cooldown storage failure")):
                 self.risk.on_trade_close(-1.0, symbol="XAUUSD")
 
-        self.assertTrue(self.risk.stop_today)
-        self.assertTrue(lock_path.exists())
-        self.assertTrue(self.risk.is_locked())
+            self.assertTrue(self.risk.stop_today)
+            self.assertTrue(lock_path.exists())
+            self.assertTrue(self.risk.is_locked())
 
     def test_session_refresh_no_longer_resets_the_daily_order_count(self):
         main_source = (
