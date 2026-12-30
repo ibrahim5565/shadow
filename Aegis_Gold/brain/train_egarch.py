@@ -52,9 +52,10 @@ def fetch_xauusd_history(count: int = 5000) -> np.ndarray:
     try:
         import MetaTrader5 as mt5
         from config import settings as cfg
+        from modules.closed_candles import copy_closed_rates
 
         if mt5.initialize(login=cfg.MT5_LOGIN, password=cfg.MT5_PASSWORD, server=cfg.MT5_SERVER):
-            rates = mt5.copy_rates_from_pos("XAUUSD", mt5.TIMEFRAME_M5, 0, count)
+            rates = copy_closed_rates(mt5, "XAUUSD", mt5.TIMEFRAME_M5, count)
             if rates is not None and len(rates) >= 500:
                 closes = np.array([r['close'] for r in rates], dtype=float)
                 logger.info("Loaded %d M5 close prices from MT5", len(closes))

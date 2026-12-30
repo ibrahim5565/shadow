@@ -11,7 +11,6 @@ Dual-Tier Pattern consensus threshold lowered to 65% (signals pre-cleaned by Qua
 Pattern fallback gate: EQS >= adaptive threshold (replaces flat 50% gate).
 """
 import logging
-import statistics
 import json
 import math
 import time
@@ -22,16 +21,12 @@ from dataclasses import dataclass, field
 from typing import Any
 from config import settings as cfg
 from brain.regime import analyze_regime
-from brain.structure import analyze_structure
-from brain.entry import analyze_entry
 from brain.risk_eval import evaluate_risk
 from brain.indicators import ATR, RSI
 from brain.adaptive_learning import AdaptiveLearning
 from brain.brain_logger import log_decision
-from brain.smc_engine import analyze_smc
-from brain.regime_switcher import get_strategy_state
 from brain.explainability import build_explanation, save_explanation
-from brain.pattern_signal_normalizer import normalize_pattern_signal, empty_pattern_signal
+from brain.pattern_signal_normalizer import empty_pattern_signal
 
 logger = logging.getLogger("aegis.brain")
 

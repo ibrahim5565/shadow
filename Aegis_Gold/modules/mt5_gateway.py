@@ -14,6 +14,8 @@ import MetaTrader5 as mt5
 from config import settings as cfg
 from quant_ai.execution.demo_guard import DemoGuard
 from modules.news_gate import NewsCalendarGate
+from modules.closed_candles import copy_closed_rates
+from modules.trade_identifiers import entry_identifiers_from_deals
 
 logger = logging.getLogger("aegis.mt5")
 
@@ -241,7 +243,7 @@ class MT5Gateway:
                 else:
                     err = mt5.last_error()
                     logger.warning("MT5 init attempt %d failed: %s", attempt, err)
-            except Exception as exc:
+            except Exception:
                 logger.exception("MT5 init exception attempt %d", attempt)
             time.sleep(2)
 
@@ -357,59 +359,37 @@ class MT5Gateway:
             self._track_error(f"get_tick_{symbol}", str(exc))
             return None
 
-    def get_candles_m5(self, symbol: str, count: int = 100):
-        """Fetch M5 OHLC candles for a symbol."""
+    def _get_closed_rates(self, symbol: str, timeframe: int, count: int, label: str):
+        """Fetch only fully closed bars; MT5 shift zero is always excluded."""
         try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 1, count)
-            return rates if (rates is not None and len(rates) > 0) else []
+            return copy_closed_rates(mt5, symbol, timeframe, count)
         except Exception as exc:
-            self._track_error(f"get_candles_m5_{symbol}", str(exc))
+            self._track_error(f"{label}_{symbol}", str(exc))
             return []
 
+    def get_candles_m5(self, symbol: str, count: int = 100):
+        """Fetch M5 OHLC candles, excluding the currently forming candle."""
+        return self._get_closed_rates(symbol, mt5.TIMEFRAME_M5, count, "get_candles_m5")
+
     def get_candles_m1(self, symbol: str, count: int = 20):
-        """Fetch M1 OHLC candles for breakout detection."""
-        try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M1, 1, count)
-            return rates if (rates is not None and len(rates) > 0) else []
-        except Exception as exc:
-            self._track_error(f"get_candles_m1_{symbol}", str(exc))
-            return []
-    
+        """Fetch M1 OHLC candles, excluding the currently forming candle."""
+        return self._get_closed_rates(symbol, mt5.TIMEFRAME_M1, count, "get_candles_m1")
+
     def get_candles_m15(self, symbol: str, count: int = 50):
-        """Fetch M15 OHLC candles for pattern context analysis."""
-        try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 1, count)
-            return rates if (rates is not None and len(rates) > 0) else []
-        except Exception as exc:
-            self._track_error(f"get_candles_m15_{symbol}", str(exc))
-            return []
-    
+        """Fetch M15 OHLC candles, excluding the currently forming candle."""
+        return self._get_closed_rates(symbol, mt5.TIMEFRAME_M15, count, "get_candles_m15")
+
     def get_candles_m30(self, symbol: str, count: int = 40):
-        """Fetch M30 OHLC candles for swing structure analysis."""
-        try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M30, 1, count)
-            return rates if (rates is not None and len(rates) > 0) else []
-        except Exception as exc:
-            self._track_error(f"get_candles_m30_{symbol}", str(exc))
-            return []
-    
+        """Fetch M30 OHLC candles, excluding the currently forming candle."""
+        return self._get_closed_rates(symbol, mt5.TIMEFRAME_M30, count, "get_candles_m30")
+
     def get_candles_h1(self, symbol: str, count: int = 30):
-        """Fetch H1 OHLC candles for session trend analysis."""
-        try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 1, count)
-            return rates if (rates is not None and len(rates) > 0) else []
-        except Exception as exc:
-            self._track_error(f"get_candles_h1_{symbol}", str(exc))
-            return []
-    
+        """Fetch H1 OHLC candles, excluding the currently forming candle."""
+        return self._get_closed_rates(symbol, mt5.TIMEFRAME_H1, count, "get_candles_h1")
+
     def get_candles_h4(self, symbol: str, count: int = 24):
-        """Fetch H4 OHLC candles for institutional bias analysis."""
-        try:
-            rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H4, 1, count)
-            return rates if (rates is not None and len(rates) > 0) else []
-        except Exception as exc:
-            self._track_error(f"get_candles_h4_{symbol}", str(exc))
-            return []
+        """Fetch H4 OHLC candles, excluding the currently forming candle."""
+        return self._get_closed_rates(symbol, mt5.TIMEFRAME_H4, count, "get_candles_h4")
 
     # ── account info ───────────────────────────────────────────
 
@@ -875,6 +855,23 @@ class MT5Gateway:
         except Exception as exc:
             self._track_error("get_positions", str(exc))
             return []
+
+    def get_position_entry_identity(self, position_id: int):
+        """Resolve entry order/deal IDs for a stable MT5 position identifier."""
+        try:
+            position_id = int(position_id)
+            if position_id <= 0:
+                return None
+            deals = mt5.history_deals_get(position=position_id)
+            if not deals:
+                return None
+            identity = entry_identifiers_from_deals(deals, mt5.DEAL_ENTRY_IN)
+            if not identity.get("order_ticket") or not identity.get("deal_ticket"):
+                return None
+            return identity
+        except Exception as exc:
+            self._track_error(f"position_identity_{position_id}", str(exc))
+            return None
 
     def get_open_positions_for_symbol(self, symbol: str) -> list:
         """Return open positions for a specific symbol only."""

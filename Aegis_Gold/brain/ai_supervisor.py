@@ -12,6 +12,7 @@ from typing import Dict, Any, Optional, Tuple
 import MetaTrader5 as mt5
 
 from config import settings as cfg
+from modules.closed_candles import copy_closed_rates
 from brain.candle_ai import CandleAI
 from brain.trend_detector import TrendDetector
 from brain.momentum_engine import MomentumEngine
@@ -52,12 +53,12 @@ class AISupervisor:
         if candles_m5 is not None:
             m5_rates = candles_m5
         else:
-            m5_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 0, 100)
+            m5_rates = copy_closed_rates(mt5, symbol, mt5.TIMEFRAME_M5, 100)
             
         if candles_m1 is not None:
             m1_rates = candles_m1
         else:
-            m1_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M1, 0, 30)
+            m1_rates = copy_closed_rates(mt5, symbol, mt5.TIMEFRAME_M1, 30)
             
         ticks = mt5.copy_ticks_from(symbol, int(time.time()), 200, mt5.COPY_TICKS_ALL)
         tick_obj = mt5.symbol_info_tick(symbol)

@@ -20,7 +20,7 @@ import sys
 import os
 import logging
 import logging.handlers
-import asyncio
+import importlib.util
 import threading
 import time
 import signal
@@ -40,6 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import settings as cfg
 from core.main import main_loop, main as core_main
 from brain.recovery_daemon import RecoveryDaemon
+from modules.instance_lock import SingleInstanceLock
 
 # ══════════════════════════════════════════════════════════════
 # LOGGING SETUP
@@ -141,7 +142,7 @@ def check_environment():
         logger.error("❌ MT5 credentials not configured in .env")
         checks_passed = False
     else:
-        logger.info("✅ MT5 credentials configured (Account: %s)", cfg.MT5_LOGIN)
+        logger.info("✅ MT5 credentials configured (login value redacted)")
     
     # Check required directories
     required_dirs = ["logs", "data", "config"]
@@ -153,27 +154,21 @@ def check_environment():
         else:
             logger.info("✅ Directory exists: %s", dir_name)
     
-    # Check required modules
-    try:
-        import MetaTrader5 as mt5
-        logger.info("✅ MetaTrader5 module available")
-    except ImportError:
-        logger.error("❌ MetaTrader5 module not found. Install: pip install MetaTrader5")
-        checks_passed = False
-    
-    try:
-        import requests
-        logger.info("✅ requests module available")
-    except ImportError:
-        logger.error("❌ requests module not found. Install: pip install requests")
-        checks_passed = False
-    
-    try:
-        import psutil
-        logger.info("✅ psutil module available")
-    except ImportError:
-        logger.error("❌ psutil module not found. Install: pip install psutil")
-        checks_passed = False
+    # Check required modules without importing side effects merely to probe availability.
+    for module_name, display_name in (
+        ("MetaTrader5", "MetaTrader5"),
+        ("requests", "requests"),
+        ("psutil", "psutil"),
+    ):
+        try:
+            available = importlib.util.find_spec(module_name) is not None
+        except (ImportError, ModuleNotFoundError, ValueError):
+            available = False
+        if available:
+            logger.info("✅ %s module available", display_name)
+        else:
+            logger.error("❌ %s module not found. Install: pip install %s", display_name, display_name)
+            checks_passed = False
     
     # Check 10 sub-engine self-diagnostics
     try:
@@ -243,31 +238,39 @@ async def run_with_recovery():
         raise
 
 def main():
-    """Entry point."""
-    import logging.handlers
-    
-    # Check environment
-    if not check_environment():
-        sys.exit(1)
-    
-    # Log system info
-    logger.info("VPS Info:")
-    logger.info("  OS: %s", sys.platform)
-    logger.info("  Hostname: %s", os.environ.get("COMPUTERNAME", "unknown"))
-    logger.info("  Start Time: %s UTC", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
-    
-    # Run async event loop — calls core_main() which starts Flask API + main_loop
+    """Entry point protected by a process-wide OS file lock."""
+    lock_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aegis.instance.lock")
+    instance_lock = SingleInstanceLock(lock_path)
+    if not instance_lock.acquire():
+        logger.critical("Another Aegis process already holds the instance lock: %s", lock_path)
+        return 2
+
     try:
-        logger.info("Entering main event loop...")
-        core_main()
-    except KeyboardInterrupt:
-        logger.info("Shutdown by user")
-    except Exception as e:
-        logger.critical("Fatal error: %s", e, exc_info=True)
-        sys.exit(1)
+        # Check environment only after exclusive ownership has been acquired.
+        if not check_environment():
+            return 1
+
+        # Log system info
+        logger.info("VPS Info:")
+        logger.info("  OS: %s", sys.platform)
+        logger.info("  Hostname: %s", os.environ.get("COMPUTERNAME", "unknown"))
+        logger.info("  Start Time: %s UTC", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
+
+        try:
+            logger.info("Entering main event loop...")
+            core_main()
+        except KeyboardInterrupt:
+            logger.info("Shutdown by user")
+        except Exception as e:
+            logger.critical("Fatal error: %s", e, exc_info=True)
+            return 1
+        finally:
+            logger.info("AEGIS trading system stopped")
+            logger.info("=" * 70)
+        return 0
     finally:
-        logger.info("AEGIS trading system stopped")
-        logger.info("="*70)
+        instance_lock.release()
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -13,7 +13,6 @@ import asyncio
 import logging
 import math
 import threading
-import webbrowser
 import gc
 import psutil
 from pathlib import Path
@@ -36,16 +35,22 @@ BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 import json
 from config import settings as cfg
-from config.quant_x_config import QX
 from modules.mt5_gateway import MT5Gateway
 from modules.trade_history import has_complete_trade_history
+from modules.trade_identifiers import (
+    entry_identifiers_from_deals,
+    normalize_ticket,
+    position_identifiers,
+    ensure_journal_identifier_columns,
+    update_journal_close,
+    update_journal_position_identifiers,
+)
 from modules.feature_factory import FeatureFactory
 from modules.risk_manager import RiskManager
 from modules.telegram_bot import TelegramBot
 from brain.brain import decide as brain_decide, verify_direction_integrity, mark_candle_traded
 from brain.ai_supervisor import AISupervisor
 from brain.position_supervisor import PositionSupervisor
-from brain.gpt_brain import GPTBrain
 from brain.indicators import ATR
 import modules.performance as perf
 
@@ -118,6 +123,7 @@ def _ensure_journal():
         with open(JOURNAL_PATH, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(cfg.JOURNAL_COLUMNS)
+    ensure_journal_identifier_columns(JOURNAL_PATH)
     perf.init_db()
 
 def _write_journal(data: dict):
@@ -861,7 +867,6 @@ def get_custom_status_report(gateway, risk) -> str:
     pos_count = len(positions)
     
     spread = shared_state["spread"]
-    ai_conf = shared_state["analysis"]["confidence"]
     ai_status = "ENABLED" if cfg.USE_AI_SUPERVISOR else "DISABLED"
     
     # Multi-symbol confidence display
@@ -1106,7 +1111,6 @@ def get_streak_report() -> str:
 
 def get_atr_sl_estimate_pts(symbol: str, gateway) -> float:
     try:
-        import MetaTrader5 as mt5
         # Fetch M5 candles (we can fetch last 30 rates)
         candles = gateway.get_candles_m5(symbol, 30)
         if candles is None or len(candles) < 14:
@@ -1135,108 +1139,117 @@ def get_atr_sl_estimate_pts(symbol: str, gateway) -> float:
         return 20.0
 
 
-async def process_closed_trade(ticket: int, symbol: str, gateway, risk, ai_supervisor, telegram, loop, executor):
-    """Fetch trade outcome from MetaTrader 5 deal history, log closed trade to journal, update adaptive learning & risk, and alert Telegram."""
+async def process_closed_trade(
+    position_ticket: int,
+    position_id: int,
+    symbol: str,
+    gateway,
+    risk,
+    ai_supervisor,
+    telegram,
+    loop,
+    executor,
+):
+    """Reconcile a closed position using its stable MT5 position identifier."""
     import MetaTrader5 as mt5
-    import csv
-    
-    logger.info(f"Processing closed trade #{ticket} for {symbol}...")
-    
+
+    position_ticket = normalize_ticket(position_ticket)
+    position_id = normalize_ticket(position_id)
+    if position_ticket is None or position_id is None:
+        logger.error(
+            "Closed-position outcome deferred: active position ticket or stable position ID is missing "
+            "(position_ticket=%s). No history or risk statistics were updated.",
+            position_ticket,
+        )
+        return False
+
+    logger.info(
+        "Processing closed MT5 position ticket=%s position_id=%s for %s...",
+        position_ticket, position_id, symbol,
+    )
+
     def _fetch_history():
-        # Make sure MT5 is initialized
         if not mt5.initialize(login=cfg.MT5_LOGIN, password=cfg.MT5_PASSWORD, server=cfg.MT5_SERVER):
             return None
-        return mt5.history_deals_get(position=ticket)
-        
-    deals = await loop.run_in_executor(executor, _fetch_history)
+        # The position filter is keyed by DEAL_POSITION_ID, not the order ticket.
+        return mt5.history_deals_get(position=position_id)
 
-    # Missing or incomplete broker history is NOT a zero-PnL trade. Defer all
-    # journal, learning, streak, performance and risk updates until both the
-    # entry and exit deals can be verified.
+    deals = await loop.run_in_executor(executor, _fetch_history)
     if not has_complete_trade_history(
         deals,
         entry_code=mt5.DEAL_ENTRY_IN,
         exit_code=mt5.DEAL_ENTRY_OUT,
     ):
         logger.error(
-            "Closed trade #%s history is unavailable/incomplete; "
-            "skipping outcome updates until MT5 history can be reconciled.",
-            ticket,
+            "Closed position %s (position_id=%s) has unavailable/incomplete deal history; "
+            "skipping journal, learning, streak, performance, and risk updates.",
+            position_ticket, position_id,
         )
         return False
 
-    exit_price = 0.0
-    pnl_usd = 0.0
-    pnl_points = 0.0
-    duration_sec = 0.0
-    lot = 0.10
-    direction = "BUY"
-    exit_reason = "TargetProfit"
-    
-    if deals:
-        # Sort deals by time
-        deals = sorted(deals, key=lambda d: d.time)
-        entry_deal = None
-        exit_deal = None
-        for d in deals:
-            if d.entry == mt5.DEAL_ENTRY_IN:
-                entry_deal = d
-            elif d.entry == mt5.DEAL_ENTRY_OUT:
-                exit_deal = d
-                
-        if entry_deal:
-            lot = entry_deal.volume
-            direction = "BUY" if entry_deal.type == mt5.ORDER_TYPE_BUY else "SELL"
-            
-        if exit_deal:
-            exit_price = exit_deal.price
-            pnl_usd = sum(d.profit for d in deals) + sum(d.commission for d in deals) + sum(d.swap for d in deals)
-            duration_sec = max(0.1, float(exit_deal.time - (entry_deal.time if entry_deal else exit_deal.time)))
-            exit_reason = exit_deal.comment if exit_deal.comment else "TargetProfit"
-            
-            # Calculate points
-            info = mt5.symbol_info(symbol)
-            if info and info.point > 0:
-                if direction == "BUY":
-                    pnl_points = (exit_price - entry_deal.price) / info.point
-                else:
-                    pnl_points = (entry_deal.price - exit_price) / info.point
-            else:
-                pnl_points = 0.0
-    else:
-        logger.warning(f"No history deals found for position #{ticket} yet.")
+    deals = sorted(deals, key=lambda deal: deal.time)
+    entry_deal = next(deal for deal in deals if deal.entry == mt5.DEAL_ENTRY_IN)
+    exit_deal = next(deal for deal in reversed(deals) if deal.entry == mt5.DEAL_ENTRY_OUT)
+    entry_ids = entry_identifiers_from_deals(deals, mt5.DEAL_ENTRY_IN)
+    order_ticket = entry_ids["order_ticket"]
+    deal_ticket = entry_ids["deal_ticket"]
+    if order_ticket is None or deal_ticket is None:
+        logger.error(
+            "Closed position %s (position_id=%s) has no verifiable entry order/deal IDs; "
+            "outcome updates are blocked.",
+            position_ticket, position_id,
+        )
+        return False
 
-    # Update journal.csv or demo_journal.csv
-    def _update_journal():
-        if not os.path.exists(JOURNAL_PATH):
-            return
-        try:
-            rows = []
-            updated = False
-            with open(JOURNAL_PATH, "r", newline="", encoding="utf-8") as f:
-                reader = csv.DictReader(f)
-                fieldnames = reader.fieldnames
-                for row in reader:
-                    if row.get("trade_id") == str(ticket):
-                        row["exit_price"] = f"{exit_price:.5f}"
-                        row["pnl_points"] = f"{pnl_points:.1f}"
-                        row["pnl_usd"] = f"{pnl_usd:.2f}"
-                        row["duration_sec"] = f"{duration_sec:.1f}"
-                        row["exit_reason"] = exit_reason
-                        updated = True
-                    rows.append(row)
-                    
-            if updated:
-                with open(JOURNAL_PATH, "w", newline="", encoding="utf-8") as f:
-                    writer = csv.DictWriter(f, fieldnames=fieldnames)
-                    writer.writeheader()
-                    writer.writerows(rows)
-                logger.info(f"Journal updated for closed trade #{ticket}")
-        except Exception as ex:
-            logger.error(f"Error updating journal for closed trade #{ticket}: {ex}")
-            
-    await loop.run_in_executor(executor, _update_journal)
-    
+    deal_position_id = normalize_ticket(getattr(entry_deal, "position_id", None))
+    if deal_position_id is not None and deal_position_id != position_id:
+        logger.error(
+            "Position-history identity mismatch: expected position_id=%s, entry deal reports %s; "
+            "outcome updates are blocked.",
+            position_id, deal_position_id,
+        )
+        return False
+
+    # Keep the order-ticket semantics used by legacy trade_id and performance stores.
+    ticket = order_ticket
+    exit_price = float(exit_deal.price)
+    direction = "BUY" if entry_deal.type == mt5.ORDER_TYPE_BUY else "SELL"
+    pnl_usd = sum(float(deal.profit) for deal in deals)
+    pnl_usd += sum(float(getattr(deal, "commission", 0.0)) for deal in deals)
+    pnl_usd += sum(float(getattr(deal, "swap", 0.0)) for deal in deals)
+    duration_sec = max(0.1, float(exit_deal.time - entry_deal.time))
+    exit_reason = exit_deal.comment if exit_deal.comment else "TargetProfit"
+
+    info = mt5.symbol_info(symbol)
+    if info and info.point > 0:
+        if direction == "BUY":
+            pnl_points = (exit_price - entry_deal.price) / info.point
+        else:
+            pnl_points = (entry_deal.price - exit_price) / info.point
+    else:
+        pnl_points = 0.0
+
+    await loop.run_in_executor(
+        executor,
+        lambda: update_journal_close(
+            JOURNAL_PATH,
+            order_ticket=order_ticket,
+            deal_ticket=deal_ticket,
+            position_ticket=position_ticket,
+            position_id=position_id,
+            exit_fields={
+                "exit_price": f"{exit_price:.5f}",
+                "pnl_points": f"{pnl_points:.1f}",
+                "pnl_usd": f"{pnl_usd:.2f}",
+                "duration_sec": f"{duration_sec:.1f}",
+                "exit_reason": exit_reason,
+            },
+        ),
+    )
+
+    risk.open_trade_times.pop(order_ticket, None)
+    risk.clear_dynamic_tp_state(position_ticket)
+
     # Record trade outcome in AdaptiveLearning (Self-thinking bot logic)
     if hasattr(ai_supervisor, 'adaptive_learning'):
         if pnl_usd > 0:
@@ -1420,7 +1433,6 @@ async def main_loop():
     risk = RiskManager(gateway)
     ai_supervisor = AISupervisor()
     position_supervisor = PositionSupervisor(gateway, risk)
-    gpt_brain = GPTBrain() if cfg.USE_GPT_BRAIN else None
 
     gateway.set_telegram_callback(telegram.send)
     risk.set_telegram_callback(telegram.send)
@@ -1473,13 +1485,45 @@ async def main_loop():
     else:
         logger.critical("[RISK GATE] Initial account equity unavailable; new entries remain blocked until a valid baseline is established")
 
-    # Track symbol of open trades to handle history details on close
+    # Index open positions by active position ticket; store the stable position ID separately.
     open_trade_symbols = {}
-    positions_init = await loop.run_in_executor(executor, gateway.get_open_positions)
-    for pos in positions_init:
-        open_trade_symbols[pos.ticket] = pos.symbol
-
     _ensure_journal()
+
+    async def _refresh_open_position_index(position_snapshot):
+        for position in position_snapshot or []:
+            identifiers = position_identifiers(position)
+            position_ticket = identifiers["position_ticket"]
+            position_id = identifiers["position_id"]
+            if position_ticket is None:
+                logger.error("Open MT5 position lacks a valid position ticket; it is not indexed.")
+                continue
+
+            metadata = open_trade_symbols.get(position_ticket, {})
+            metadata.update({
+                "symbol": position.symbol,
+                "position_ticket": position_ticket,
+                "position_id": position_id,
+            })
+            if position_id is not None and not metadata.get("order_ticket"):
+                entry_identity = await loop.run_in_executor(
+                    executor, gateway.get_position_entry_identity, position_id
+                )
+                if entry_identity:
+                    metadata.update(entry_identity)
+                    await loop.run_in_executor(
+                        executor,
+                        lambda m=metadata: update_journal_position_identifiers(
+                            JOURNAL_PATH,
+                            order_ticket=m["order_ticket"],
+                            deal_ticket=m["deal_ticket"],
+                            position_ticket=m["position_ticket"],
+                            position_id=m["position_id"],
+                        ),
+                    )
+            open_trade_symbols[position_ticket] = metadata
+
+    positions_init = await loop.run_in_executor(executor, gateway.get_open_positions)
+    await _refresh_open_position_index(positions_init)
 
     # Clear stale cooldown on startup
     try:
@@ -1504,7 +1548,6 @@ async def main_loop():
     )
 
     last_heartbeat  = time.time()
-    last_trade_time = time.time()  # Prevents 2-hour inactivity alert on startup
     last_ai_report_time = time.time()
     last_cpu_check_time = time.time()  # For reduced CPU monitoring frequency
     last_trade_time_per_sym = {"EURUSD": 0, "XAUUSD": 0}  # 0 = no cooldown on first trade
@@ -1725,6 +1768,7 @@ async def main_loop():
             else:
                 risk.check_daily_reset()
             positions = await loop.run_in_executor(executor, gateway.get_open_positions)
+            await _refresh_open_position_index(positions)
             has_positions = len(positions) > 0
 
             # ── 2. Focus Management (Dynamic loop delays) ─────────────────────
@@ -1759,12 +1803,24 @@ async def main_loop():
             cur_tickets = {p.ticket for p in positions}
             ladder = load_ladder()
             
-            for t in (previous_positions - cur_tickets):
-                risk.open_trade_times.pop(t, None)
-                ladder.pop(str(t), None)
-                sym_closed = open_trade_symbols.pop(t, "EURUSD")
-                risk.clear_dynamic_tp_state(t)
-                asyncio.create_task(process_closed_trade(t, sym_closed, gateway, risk, ai_supervisor, telegram, loop, executor))
+            for position_ticket in (previous_positions - cur_tickets):
+                ladder.pop(str(position_ticket), None)
+                position_meta = open_trade_symbols.pop(position_ticket, {})
+                sym_closed = position_meta.get("symbol", "EURUSD")
+                position_id = position_meta.get("position_id")
+                asyncio.create_task(
+                    process_closed_trade(
+                        position_ticket=position_ticket,
+                        position_id=position_id,
+                        symbol=sym_closed,
+                        gateway=gateway,
+                        risk=risk,
+                        ai_supervisor=ai_supervisor,
+                        telegram=telegram,
+                        loop=loop,
+                        executor=executor,
+                    )
+                )
             
             save_ladder(ladder)
             previous_positions = cur_tickets
@@ -2387,11 +2443,9 @@ async def main_loop():
                         if result:
                             mark_candle_traded(sym, primary_cand.get("candle_timestamp"))
                             filled_lot = _reported_fill_volume(result, decision.lot)
-                            last_trade_time = time.time()
                             last_trade_time_per_sym[sym] = time.time()
                             risk.on_trade_open(session, result.order, direction=decision.direction, symbol=sym)
-                            open_trade_symbols[result.order] = sym
-                            
+
                             # If it was an approve_reduced trade, record it in challenger_decisions_by_ticket.json
                             if is_reduced_trade:
                                 try:
@@ -2455,6 +2509,10 @@ async def main_loop():
                             log_trade({
                                 "timestamp":          datetime.now(timezone.utc).isoformat(),
                                 "trade_id":           result.order,
+                                "order_ticket":       result.order,
+                                "deal_ticket":        getattr(result, "deal", None),
+                                "position_ticket":    "",
+                                "position_id":        "",
                                 "symbol":             sym,
                                 "mode":               mode,
                                 "session":            session,
@@ -2474,6 +2532,7 @@ async def main_loop():
                                 "invalidation_level": getattr(decision, 'invalidation_level', 0.0),
                             })
                             positions = await loop.run_in_executor(executor, gateway.get_open_positions)
+                            await _refresh_open_position_index(positions)
 
                 # ── ROOT CAUSE #1 FIX ─────────────────────────────────────────────
                 # Queued signals are processed INDEPENDENTLY of new candidates.
@@ -2638,11 +2697,9 @@ async def main_loop():
                             if result:
                                 mark_candle_traded(sym, queued_cand.get("candle_timestamp"))
                                 filled_lot = _reported_fill_volume(result, decision.lot)
-                                last_trade_time = time.time()
                                 last_trade_time_per_sym[sym] = time.time()
                                 risk.on_trade_open(session, result.order, direction=decision.direction, symbol=sym)
-                                open_trade_symbols[result.order] = sym
-                                
+
                                 # If it was an approve_reduced trade, record it in challenger_decisions_by_ticket.json
                                 if is_reduced_trade:
                                     try:
@@ -2706,6 +2763,10 @@ async def main_loop():
                                 log_trade({
                                     "timestamp":          datetime.now(timezone.utc).isoformat(),
                                     "trade_id":           result.order,
+                                    "order_ticket":       result.order,
+                                    "deal_ticket":        getattr(result, "deal", None),
+                                    "position_ticket":    "",
+                                    "position_id":        "",
                                     "symbol":             sym,
                                     "mode":               mode,
                                     "session":            session,
@@ -2725,6 +2786,7 @@ async def main_loop():
                                     "invalidation_level": getattr(decision, 'invalidation_level', 0.0),
                                 })
                                 positions = await loop.run_in_executor(executor, gateway.get_open_positions)
+                                await _refresh_open_position_index(positions)
 
         except Exception as exc:
             logger.exception("Main loop error: %s", exc)

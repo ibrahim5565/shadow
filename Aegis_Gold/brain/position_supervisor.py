@@ -4,8 +4,7 @@ Monitors open positions, manages signal scoring/queues, and checks volatility-ad
 """
 
 import logging
-import time
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List
 from config import settings as cfg
 from brain.indicators import RSI
 
@@ -109,9 +108,6 @@ class PositionSupervisor:
         ticket = pos.ticket
         pos_dir = "BUY" if pos.type == 0 else "SELL"
         live_profit = pos.profit
-        sym_info = self.gateway.symbols_data.get(symbol, {})
-        point = sym_info.get("point", 0.00001)
-
         # Retrieve settings
         sym_cfg = cfg.get_symbol_config(symbol)
         spread_max = sym_cfg.get("spread_limits", {}).get(session, 40)

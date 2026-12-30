@@ -45,6 +45,7 @@ OUTPUTS:
 """
 
 import MetaTrader5 as mt5
+from modules.closed_candles import copy_closed_rates
 import numpy as np
 from dataclasses import dataclass
 from typing import Dict, List, Tuple, Optional, Any
@@ -273,7 +274,7 @@ class MultiTimeframeAnalyzer:
     def _fetch_candles(self, symbol: str, timeframe: int, count: int = 100):
         """Fetch candles for specific timeframe."""
         try:
-            rates = mt5.copy_rates_from_pos(symbol, timeframe, 0, count)
+            rates = copy_closed_rates(mt5, symbol, timeframe, count)
             return rates if (rates is not None and len(rates) > 0) else None
         except Exception as e:
             logger.error(f"Failed to fetch candles: {e}")
