@@ -37,6 +37,7 @@ import json
 from config import settings as cfg
 from modules.mt5_gateway import MT5Gateway
 from modules.trade_history import has_complete_trade_history
+from modules.closed_candles import copy_closed_rates
 from modules.trade_identifiers import (
     entry_identifiers_from_deals,
     normalize_ticket,
@@ -2281,7 +2282,7 @@ async def main_loop():
                             # Get candles_m1 for the candidate (if available) or copy from MT5
                             try:
                                 import MetaTrader5 as mt5
-                                c_m1 = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 1, 30)
+                                c_m1 = copy_closed_rates(mt5, sym, mt5.TIMEFRAME_M1, 30)
                                 if c_m1 is None:
                                     c_m1 = candles_m1
                             except Exception:
@@ -2565,7 +2566,7 @@ async def main_loop():
                                 # Get candles_m1 for the candidate (if available) or copy from MT5
                                 try:
                                     import MetaTrader5 as mt5
-                                    c_m1 = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_M1, 1, 30)
+                                    c_m1 = copy_closed_rates(mt5, sym, mt5.TIMEFRAME_M1, 30)
                                     if c_m1 is None:
                                         c_m1 = candles_m1
                                 except Exception:
