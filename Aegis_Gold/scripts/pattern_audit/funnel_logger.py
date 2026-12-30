@@ -184,11 +184,10 @@ class FunnelLogger:
             # Create mock candles (not used by evaluate_risk but required arg)
             candles = []
             
-            # Create mock risk_mgr with consecutive_losses
+            # Create mock risk_mgr for the independent preliminary risk gate.
             class MockRiskMgr:
                 """Minimal complete risk fixture; simulated limits run at the next gate."""
-                def __init__(self, consec_losses):
-                    self.consecutive_losses = consec_losses
+                consecutive_losses = 0
 
                 @staticmethod
                 def is_daily_loss_limit_reached(current_equity):
@@ -198,7 +197,8 @@ class FunnelLogger:
                 def daily_trades_ok():
                     return True
             
-            mock_risk = MockRiskMgr(simulated_state.consecutive_losses)
+            # Gate 3 below evaluates the actual simulated loss streak/cooldown.
+            mock_risk = MockRiskMgr()
             
             # Call evaluate_risk (pure calculation, no MT5 calls)
             risk_result = evaluate_risk(

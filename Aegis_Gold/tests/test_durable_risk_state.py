@@ -1,6 +1,8 @@
 """Durability and fail-closed tests for daily order reservations and symbol stop-outs."""
 import concurrent.futures
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -87,6 +89,46 @@ class TestDurableRiskState(unittest.TestCase):
                 results = list(pool.map(reserve_one, range(attempts)))
 
         self.assertEqual(sum(results), limit)
+        state = json.loads(self.daily_path.read_text(encoding="utf-8"))
+        self.assertEqual(state["reserved_orders"], limit)
+
+    def test_concurrent_process_reservations_are_atomic(self):
+        """Independent Python processes share the OS lock and cannot exceed the limit."""
+        attempts = 12
+        limit = 4
+        child_script = (
+            "import sys; "
+            "from config import settings as cfg; "
+            "from modules.risk_manager import RiskManager; "
+            "cfg.MAX_DAILY_TRADES = int(sys.argv[2]); "
+            "manager = RiskManager(gateway=None); "
+            "manager.daily_order_counter_path = sys.argv[1]; "
+            "print('RESERVED' if manager.reserve_daily_order() else 'DENIED')"
+        )
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(PROJECT_ROOT) + (
+            os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+        )
+
+        processes = [
+            subprocess.Popen(
+                [sys.executable, "-c", child_script, str(self.daily_path), str(limit)],
+                cwd=str(PROJECT_ROOT),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(attempts)
+        ]
+        outcomes = []
+        for process in processes:
+            stdout, stderr = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 0, stderr)
+            outcomes.append(stdout.strip())
+
+        self.assertEqual(outcomes.count("RESERVED"), limit)
+        self.assertEqual(outcomes.count("DENIED"), attempts - limit)
         state = json.loads(self.daily_path.read_text(encoding="utf-8"))
         self.assertEqual(state["reserved_orders"], limit)
 

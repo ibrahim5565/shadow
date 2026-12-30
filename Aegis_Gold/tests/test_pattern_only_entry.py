@@ -310,9 +310,6 @@ class TestPatternOnlyEntry(unittest.TestCase):
                 if result.action == "TRADE":
                     entry_count += 1
                     if entry_count == 1:
-                        # Simulate MT5 confirming the first fill.
-                        mark_candle_traded(self.symbol, candle_time)
-                    if entry_count == 1:
                         # Simulate the broker-confirmed first fill.
                         mark_candle_traded(self.symbol, candle_time)
         

@@ -71,10 +71,15 @@ def _caps_removed_limits() -> dict:
 
 
 def _nontrivial_limits() -> dict:
-    """The requested caps: daily 5, max open 2; everything else live-read."""
+    """Daily 5/open 2 fixture; other simulated limits are neutralized for isolation."""
+    huge = 10 ** 9
     return _mk_limits(
         MAX_DAILY_TRADES=(5, "test: daily cap 5"),
         MAX_OPEN_TRADES=(2, "test: open cap 2"),
+        MAX_CONSECUTIVE_LOSSES=(huge, "test: other limits neutralized"),
+        TIME_STOP_BASE_SEC=(huge, "test: other limits neutralized"),
+        COOLDOWN_AFTER_LOSS_SEC=(0, "test: other limits neutralized"),
+        COOLDOWN_AFTER_CONSEC_LOSSES=(0, "test: other limits neutralized"),
     )
 
 
@@ -189,12 +194,13 @@ def _replay(limits, df, patterns):
 
 
 def test_275th_pattern_is_closed_bar_and_detector_has_no_lookahead():
-    """Identify detection #275 and prove it uses only its closed M5 candle history."""
+    """Identify detection #275, prove its M5 candle closed, and exclude the next bar from detection."""
     np.random.seed(42)
     base_time = 1700000000.0
     data = []
     price = 2500.0
-    for i in range(500):
+    # 500 detection bars plus one independently observed next-bar open.
+    for i in range(501):
         price += np.random.uniform(-1, 1)
         data.append({
             "time": base_time + (i * 300),
@@ -204,7 +210,8 @@ def test_275th_pattern_is_closed_bar_and_detector_has_no_lookahead():
             "close": price,
             "spread": 20,
         })
-    df = pd.DataFrame(data)
+    all_bars = pd.DataFrame(data)
+    detector_bars = all_bars.iloc[:500].copy()
 
     reset_pattern_state()
     from brain import brain as brain_module
@@ -226,7 +233,7 @@ def test_275th_pattern_is_closed_bar_and_detector_has_no_lookahead():
         brain_module, "get_pattern_entry_signal", side_effect=_capture_window
     ):
         patterns = detect_patterns_closed_candles_only(
-            candles=df, symbol="XAUUSD", point=0.01, timeframe="M5"
+            candles=detector_bars, symbol="XAUUSD", point=0.01, timeframe="M5"
         )
 
     assert len(patterns) == 275, (
@@ -235,25 +242,23 @@ def test_275th_pattern_is_closed_bar_and_detector_has_no_lookahead():
     ordered = sorted(patterns, key=lambda pattern: pattern.candle_index)
     pattern_275 = ordered[274]
     candle_index = int(pattern_275.candle_index)
-    assert 0 <= candle_index < len(df), f"invalid #275 candle index: {candle_index}"
+    assert candle_index == 499, f"expected final detection candle index 499, got {candle_index}"
 
-    source_row = df.iloc[candle_index]
+    source_row = detector_bars.iloc[candle_index]
     candle_open_time = float(source_row["time"])
     expected_close_time = candle_open_time + 300.0
-    next_open_time = (
-        float(df.iloc[candle_index + 1]["time"])
-        if candle_index + 1 < len(df)
-        else None
-    )
-    closed_by_following_bar = (
-        next_open_time is not None and next_open_time >= expected_close_time
-    )
+    next_open_time = float(all_bars.iloc[candle_index + 1]["time"])
+    closed_by_following_bar = next_open_time >= expected_close_time
     assert float(pattern_275.timestamp) == candle_open_time
+    assert closed_by_following_bar, (
+        f"#275 candle was not proven closed: close={expected_close_time}, "
+        f"next_bar_open={next_open_time}"
+    )
 
-    # The pattern function's final input window must end on this candle,
-    # contain no timestamp beyond it, and be explicitly marked closed-only.
+    # The detector never receives the following bar. Its final input window
+    # ends on #275's own timestamp and is explicitly marked closed-only.
     evidence = observed_windows.get(candle_open_time)
-    assert evidence is not None, "no pattern-detector input window was captured for #275"
+    assert evidence is not None, "no detector input window was captured for #275"
     assert evidence["maximum_time"] == candle_open_time
     assert evidence["minimum_time"] <= candle_open_time
     assert evidence["row_count"] <= 51
@@ -261,26 +266,20 @@ def test_275th_pattern_is_closed_bar_and_detector_has_no_lookahead():
 
     print(
         "[PATTERN_275_AUDIT] "
-        f"index={candle_index} "
-        f"timestamp={candle_open_time:.0f} "
-        f"closed_at={expected_close_time:.0f} "
-        f"next_bar_open={next_open_time if next_open_time is not None else 'NONE'} "
-        f"direction={pattern_275.direction} "
-        f"name={pattern_275.pattern_name!r} "
+        f"index={candle_index} timestamp={candle_open_time:.0f} "
+        f"closed_at={expected_close_time:.0f} next_bar_open={next_open_time:.0f} "
+        f"direction={pattern_275.direction} name={pattern_275.pattern_name!r} "
         f"window_max={evidence['maximum_time']:.0f} "
-        f"no_lookahead=True closed_by_next_bar={closed_by_following_bar}"
+        "next_bar_used_by_detector=False no_lookahead=True closed_by_next_bar=True"
     )
 
-    # Print the exact replay partitions with all 275 detections so count
-    # expectations are changed only from measured downstream outcomes.
-    base_replay = _replay(_caps_removed_limits(), df, patterns)
-    cap_replay = _replay(_nontrivial_limits(), df, patterns)
+    # Replay uses the following bar only for next-bar-open fill, not detection.
+    base_replay = _replay(_caps_removed_limits(), all_bars, patterns)
+    cap_replay = _replay(_nontrivial_limits(), all_bars, patterns)
     print(
         "[PATTERN_275_REPLAY] "
-        f"baseline={base_replay!r} "
-        f"capped={cap_replay!r}"
+        f"baseline={base_replay!r} capped={cap_replay!r}"
     )
-
 
 def test_nontrivial_caps_funnel_equivalence():
     """Part B: capped replay partitions the baseline exactly."""
@@ -288,24 +287,27 @@ def test_nontrivial_caps_funnel_equivalence():
     base_time = 1700000000.0
     data = []
     price = 2500.0
-    for i in range(500):
+    # One external next bar proves the final detection candle has closed
+    # and provides a valid next-bar-open fill for the replay.
+    for i in range(501):
         price += np.random.uniform(-1, 1)
         data.append({
             "time": base_time + (i * 300),
             "open": price - 0.5, "high": price + 1.0,
             "low": price - 1.5, "close": price, "spread": 20,
         })
-    df = pd.DataFrame(data)
+    all_bars = pd.DataFrame(data)
+    detector_bars = all_bars.iloc[:500].copy()
 
     reset_pattern_state()
     patterns = detect_patterns_closed_candles_only(
-        candles=df, symbol="XAUUSD", point=0.01, timeframe="M5"
+        candles=detector_bars, symbol="XAUUSD", point=0.01, timeframe="M5"
     )
-    assert len(patterns) == 274, \
-        f"fixture drift: expected 274 patterns, got {len(patterns)}"
+    assert len(patterns) == 275, \
+        f"fixture drift: expected 275 closed-bar patterns, got {len(patterns)}"
 
-    base = _replay(_caps_removed_limits(), df, patterns)
-    cap = _replay(_nontrivial_limits(), df, patterns)
+    base = _replay(_caps_removed_limits(), all_bars, patterns)
+    cap = _replay(_nontrivial_limits(), all_bars, patterns)
 
     # Upstream gates (PATTERN_DETECTION + RISK_EVALUATION) are
     # state-independent (evaluate_risk's daily check is disabled;
