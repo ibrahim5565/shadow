@@ -127,6 +127,10 @@ class PendingCloseStore:
             self._write_locked(state)
             return dict(record, record_id=str(record_id))
 
+    def is_clear_for_entry(self):
+        """Return True only when durable state is readable and no close is pending."""
+        return not self.load()
+
     def remove(self, record_id):
         with self._lock:
             state = self._read_locked()

@@ -1440,7 +1440,6 @@ async def main_loop():
 
     gateway.set_telegram_callback(telegram.send)
     risk.set_telegram_callback(telegram.send)
-    gateway.set_entry_reservation_callback(risk.reserve_daily_order)
 
     logger.info("Aegis-Gold v6.0 Ultra starting...")
     mode = "DEMO" if cfg.DEMO_MODE else "LIVE"
@@ -1493,6 +1492,16 @@ async def main_loop():
     open_trade_symbols = {}
     pending_close_store = PendingCloseStore(os.path.join(LOG_DIR, "pending_closes.json"))
     pending_close_tasks = set()
+    risk.set_pending_close_state_check(pending_close_store.is_clear_for_entry)
+
+    def _reserve_entry_if_close_state_clear():
+        if not pending_close_store.is_clear_for_entry():
+            logger.warning("[ENTRY BLOCKED] A position close is pending or its state is unreadable.")
+            return False
+        return risk.reserve_daily_order()
+
+    # Gateway's final gate immediately before MT5 order_send.
+    gateway.set_entry_reservation_callback(_reserve_entry_if_close_state_clear)
     _ensure_journal()
 
     try:

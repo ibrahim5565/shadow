@@ -248,3 +248,26 @@ class TestDurableRiskState(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_pending_close_state_blocks_entries_and_unreadable_state_fails_closed(self):
+        manager = self.make_tradeable_except_symbol_cooldown(self.make_risk_manager())
+        manager.set_pending_close_state_check(lambda: False)
+        self.assertFalse(manager.can_trade(
+            session="LONDON", symbol="XAUUSD", direction="BUY",
+            current_equity=10000.0,
+        ))
+
+        def unreadable_state():
+            raise OSError("simulated pending-close read failure")
+
+        manager.set_pending_close_state_check(unreadable_state)
+        self.assertFalse(manager.can_trade(
+            session="LONDON", symbol="XAUUSD", direction="BUY",
+            current_equity=10000.0,
+        ))
+
+        manager.set_pending_close_state_check(lambda: True)
+        self.assertTrue(manager.can_trade(
+            session="LONDON", symbol="XAUUSD", direction="BUY",
+            current_equity=10000.0,
+        ))

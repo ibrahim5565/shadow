@@ -123,6 +123,7 @@ class RiskManager:
         self.symbol_stopout_cooldowns_path = SYMBOL_STOP_OUT_COOLDOWNS_FILE
         self._daily_order_state_healthy = True
         self._symbol_cooldown_write_failed = False
+        self._pending_close_state_check = None
         self.session_trades      : dict  = {"ASIAN": 0, "LONDON": 0, "NY": 0, "OVERLAP": 0}
         self.today_date          : str   = ""
         self.today_wins          : int   = 0
@@ -338,6 +339,12 @@ class RiskManager:
                             normalized_symbol, exc)
             return False
 
+
+    def set_pending_close_state_check(self, callback):
+        """Install a fail-closed check for unresolved durable position closes."""
+        if callback is not None and not callable(callback):
+            raise TypeError("pending-close state check must be callable or None")
+        self._pending_close_state_check = callback
 
     # ── Telegram ──────────────────────────────────────────────
 
@@ -717,6 +724,14 @@ class RiskManager:
     def can_trade(self, session: str = "LONDON", symbol: str = "", direction: str = "",
                   current_equity: float = 0.0, session_refresh_active: bool = False) -> bool:
         self.check_auto_resume()  # Check if we should auto-resume from pause
+        if self._pending_close_state_check is not None:
+            try:
+                if self._pending_close_state_check() is not True:
+                    logger.critical("[RISK GATE] Pending or unreadable close state; blocking entries")
+                    return False
+            except Exception as exc:
+                logger.critical("[RISK GATE] Pending-close state check failed; blocking entries: %s", exc)
+                return False
         if self.is_locked() or self.stop_today or self.manual_pause or self.is_paused:
             return False
 

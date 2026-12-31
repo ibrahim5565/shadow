@@ -71,3 +71,13 @@ def test_duplicate_close_registration_preserves_retry_history(tmp_path):
     assert duplicate["next_retry_at"] == 105
     assert store.due(now=104) == []
     assert len(store.due(now=105)) == 1
+
+def test_entry_gate_is_clear_only_when_state_is_readable_and_empty(tmp_path):
+    path = tmp_path / "pending.json"
+    store = PendingCloseStore(path)
+    assert store.is_clear_for_entry()
+    store.add(1234, 9876, "XAUUSD", now=100)
+    assert not store.is_clear_for_entry()
+    path.write_text("{broken", encoding="utf-8")
+    with pytest.raises((ValueError, json.JSONDecodeError)):
+        store.is_clear_for_entry()
