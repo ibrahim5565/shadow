@@ -61,3 +61,13 @@ def test_main_loop_persists_before_scheduling_and_retries_pending_closes():
     assert "pending_close_store.add(" in source
     assert "pending_close_store.remove(record_id)" in source
     assert "if completed:" in source
+
+def test_duplicate_close_registration_preserves_retry_history(tmp_path):
+    store = PendingCloseStore(tmp_path / "pending.json", retry_delay_seconds=5)
+    store.add(1234, 9876, "XAUUSD", now=100)
+    store.defer("9876", now=100)
+    duplicate = store.add(1234, 9876, "XAUUSD", now=102)
+    assert duplicate["attempts"] == 1
+    assert duplicate["next_retry_at"] == 105
+    assert store.due(now=104) == []
+    assert len(store.due(now=105)) == 1
