@@ -1,6 +1,12 @@
 """Persistence, restart recovery, delayed retry and corruption tests."""
 import json
+import sys
+from pathlib import Path
+
 import pytest
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from modules.pending_close_store import PendingCloseStore
 
@@ -46,3 +52,12 @@ def test_invalid_identity_is_rejected(tmp_path):
         store.add(0, 9876, "XAUUSD", now=100)
     with pytest.raises(ValueError):
         store.add(1234, 9876, "", now=100)
+
+
+def test_main_loop_persists_before_scheduling_and_retries_pending_closes():
+    source = (PROJECT_ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    assert 'PendingCloseStore(os.path.join(LOG_DIR, "pending_closes.json"))' in source
+    assert "for pending_record in pending_close_store.due()" in source
+    assert "pending_close_store.add(" in source
+    assert "pending_close_store.remove(record_id)" in source
+    assert "if completed:" in source

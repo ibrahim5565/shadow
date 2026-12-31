@@ -1496,9 +1496,8 @@ async def main_loop():
     _ensure_journal()
 
     try:
-        restored_pending_closes = pending_close_store.load()
+        pending_close_store.load()
     except Exception as exc:
-        restored_pending_closes = []
         logger.critical("[CLOSE RECONCILIATION] Pending-close state is unreadable: %s", exc)
 
     async def _attempt_pending_close(record):
