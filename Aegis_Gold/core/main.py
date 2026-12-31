@@ -37,7 +37,7 @@ import json
 from config import settings as cfg
 from modules.mt5_gateway import MT5Gateway
 from modules.instance_lock import SingleInstanceLock
-from modules.trade_history import has_complete_trade_history
+from modules.trade_history import has_complete_trade_history, reconcile_position_deals
 from modules.pending_close_store import PendingCloseStore
 from modules.closed_candles import copy_closed_rates
 from modules.trade_identifiers import (
@@ -1187,49 +1187,40 @@ async def process_closed_trade(
             "Closed position %s (position_id=%s) has unavailable/incomplete deal history; "
             "skipping journal, learning, streak, performance, and risk updates.",
             position_ticket, position_id,
+          try:
+        reconciliation = reconcile_position_deals(
+            deals, entry_code=mt5.DEAL_ENTRY_IN, exit_code=mt5.DEAL_ENTRY_OUT,
+            buy_code=mt5.ORDER_TYPE_BUY, sell_code=mt5.ORDER_TYPE_SELL,
         )
+    except (TypeError, ValueError) as exc:
+        logger.error("Invalid deal reconciliation for position_id=%s: %s", position_id, exc)
         return False
 
-    deals = sorted(deals, key=lambda deal: deal.time)
-    entry_deal = next(deal for deal in deals if deal.entry == mt5.DEAL_ENTRY_IN)
-    exit_deal = next(deal for deal in reversed(deals) if deal.entry == mt5.DEAL_ENTRY_OUT)
     entry_ids = entry_identifiers_from_deals(deals, mt5.DEAL_ENTRY_IN)
-    order_ticket = entry_ids["order_ticket"]
-    deal_ticket = entry_ids["deal_ticket"]
+    order_ticket, deal_ticket = entry_ids["order_ticket"], entry_ids["deal_ticket"]
     if order_ticket is None or deal_ticket is None:
-        logger.error(
-            "Closed position %s (position_id=%s) has no verifiable entry order/deal IDs; "
-            "outcome updates are blocked.",
-            position_ticket, position_id,
-        )
+        logger.error("Closed position %s has no verifiable entry order/deal IDs.", position_id)
         return False
-
+    entry_deal = reconciliation["first_entry_deal"]
     deal_position_id = normalize_ticket(getattr(entry_deal, "position_id", None))
     if deal_position_id is not None and deal_position_id != position_id:
-        logger.error(
-            "Position-history identity mismatch: expected position_id=%s, entry deal reports %s; "
-            "outcome updates are blocked.",
-            position_id, deal_position_id,
-        )
+        logger.error("Position-history identity mismatch: expected %s got %s", position_id, deal_position_id)
         return False
 
-    # Keep the order-ticket semantics used by legacy trade_id and performance stores.
     ticket = order_ticket
-    exit_price = float(exit_deal.price)
-    direction = "BUY" if entry_deal.type == mt5.ORDER_TYPE_BUY else "SELL"
-    pnl_usd = sum(float(deal.profit) for deal in deals)
-    pnl_usd += sum(float(getattr(deal, "commission", 0.0)) for deal in deals)
-    pnl_usd += sum(float(getattr(deal, "swap", 0.0)) for deal in deals)
-    duration_sec = max(0.1, float(exit_deal.time - entry_deal.time))
-    exit_reason = exit_deal.comment if exit_deal.comment else "TargetProfit"
-
+    entry_price = reconciliation["entry_price"]
+    exit_price = reconciliation["exit_price"]
+    direction = reconciliation["direction"]
+    pnl_usd = reconciliation["net_profit"]
+    duration_sec = reconciliation["duration_sec"]
+    exit_reason = reconciliation["exit_reason"]
     info = mt5.symbol_info(symbol)
     if info and info.point > 0:
-        if direction == "BUY":
-            pnl_points = (exit_price - entry_deal.price) / info.point
-        else:
-            pnl_points = (entry_deal.price - exit_price) / info.point
+        pnl_points = ((exit_price - entry_price) if direction == "BUY"
+                      else (entry_price - exit_price)) / info.point
     else:
+        pnl_points = 0.0
+
         pnl_points = 0.0
 
     await loop.run_in_executor(
@@ -1241,6 +1232,7 @@ async def process_closed_trade(
             position_ticket=position_ticket,
             position_id=position_id,
             exit_fields={
+                "entry_price": f"{entry_price:.5f}",
                 "exit_price": f"{exit_price:.5f}",
                 "pnl_points": f"{pnl_points:.1f}",
                 "pnl_usd": f"{pnl_usd:.2f}",
