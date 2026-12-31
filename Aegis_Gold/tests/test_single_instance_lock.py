@@ -52,28 +52,35 @@ def test_lock_can_be_reacquired_after_owner_releases(tmp_path):
     second.release()
 
 
-def test_startup_acquires_lock_before_environment_checks_and_releases_in_finally():
-    source = (ROOT / "start_aegis.py").read_text(encoding="utf-8")
-    main = ast.parse(source)
-    entry = next(node for node in main.body if isinstance(node, ast.FunctionDef) and node.name == "main")
-    calls = [
-        node.func.attr
-        for node in ast.walk(entry)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-    ]
-    acquire = next(
-        node for node in ast.walk(entry)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "acquire"
+def test_all_supported_entrypoints_share_the_core_os_lock():
+    core_source = (ROOT / "core" / "main.py").read_text(encoding="utf-8")
+    start_source = (ROOT / "start_aegis.py").read_text(encoding="utf-8")
+    core_tree = ast.parse(core_source)
+    start_tree = ast.parse(start_source)
+
+    core_main = next(
+        node for node in core_tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "main"
     )
-    checks = [
-        node for node in ast.walk(entry)
+    core_calls = [
+        node for node in ast.walk(core_main)
         if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "check_environment"
     ]
-    assert checks
-    assert acquire.lineno < checks[0].lineno
-    assert "instance_lock.release()" in source
-    assert any(isinstance(node, ast.Try) and node.finalbody for node in ast.walk(entry))
+    assert any(
+        isinstance(node.func, ast.Attribute) and node.func.attr == "acquire"
+        for node in core_calls
+    )
+    assert any(
+        isinstance(node.func, ast.Name) and node.func.id == "_run_main"
+        for node in core_calls
+    )
+    assert "instance_lock.release()" in core_source
+    assert "SingleInstanceLock" not in start_source
+    start_main = next(
+        node for node in start_tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "main"
+    )
+    assert any(
+        isinstance(node, ast.Name) and node.id == "core_main"
+        for node in ast.walk(start_main)
+    )

@@ -36,6 +36,7 @@ BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 import json
 from config import settings as cfg
 from modules.mt5_gateway import MT5Gateway
+from modules.instance_lock import SingleInstanceLock
 from modules.trade_history import has_complete_trade_history
 from modules.closed_candles import copy_closed_rates
 from modules.trade_identifiers import (
@@ -2857,7 +2858,7 @@ def _validate_kelly_flag() -> None:
         logger.warning("[KELLY GATE] _validate_kelly_flag outer error (non-fatal): %s", _outer)
 
 
-def main():
+def _run_main():
     # Process lock to prevent duplicate instances
     LOCK_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "bot.lock")
     os.makedirs(os.path.dirname(LOCK_FILE), exist_ok=True)
@@ -2925,5 +2926,21 @@ def main():
         logger.info("Bot stopped by user.")
 
 
+def main():
+    """Shared entrypoint lock for start_aegis.py and direct core.main execution."""
+    lock_path = os.path.join(str(BASE_DIR), "aegis.instance.lock")
+    instance_lock = SingleInstanceLock(lock_path)
+    if not instance_lock.acquire():
+        logger.critical(
+            "Another Aegis process already holds the OS instance lock: %s",
+            lock_path,
+        )
+        return 2
+
+    try:
+        return _run_main()
+    finally:
+        instance_lock.release()
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

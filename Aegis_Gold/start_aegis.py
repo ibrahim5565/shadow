@@ -40,7 +40,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import settings as cfg
 from core.main import main_loop, main as core_main
 from brain.recovery_daemon import RecoveryDaemon
-from modules.instance_lock import SingleInstanceLock
 
 # ══════════════════════════════════════════════════════════════
 # LOGGING SETUP
@@ -238,38 +237,32 @@ async def run_with_recovery():
         raise
 
 def main():
-    """Entry point protected by a process-wide OS file lock."""
-    lock_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aegis.instance.lock")
-    instance_lock = SingleInstanceLock(lock_path)
-    if not instance_lock.acquire():
-        logger.critical("Another Aegis process already holds the instance lock: %s", lock_path)
-        return 2
+    """Validate the environment, then enter the shared locked core entrypoint."""
+    if not check_environment():
+        return 1
+
+    logger.info("VPS Info:")
+    logger.info("  OS: %s", sys.platform)
+    logger.info("  Hostname: %s", os.environ.get("COMPUTERNAME", "unknown"))
+    logger.info(
+        "  Start Time: %s UTC",
+        datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    )
 
     try:
-        # Check environment only after exclusive ownership has been acquired.
-        if not check_environment():
-            return 1
-
-        # Log system info
-        logger.info("VPS Info:")
-        logger.info("  OS: %s", sys.platform)
-        logger.info("  Hostname: %s", os.environ.get("COMPUTERNAME", "unknown"))
-        logger.info("  Start Time: %s UTC", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
-
-        try:
-            logger.info("Entering main event loop...")
-            core_main()
-        except KeyboardInterrupt:
-            logger.info("Shutdown by user")
-        except Exception as e:
-            logger.critical("Fatal error: %s", e, exc_info=True)
-            return 1
-        finally:
-            logger.info("AEGIS trading system stopped")
-            logger.info("=" * 70)
-        return 0
+        logger.info("Entering main event loop...")
+        core_result = core_main()
+        if isinstance(core_result, int) and core_result != 0:
+            return core_result
+    except KeyboardInterrupt:
+        logger.info("Shutdown by user")
+    except Exception as exc:
+        logger.critical("Fatal error: %s", exc, exc_info=True)
+        return 1
     finally:
-        instance_lock.release()
+        logger.info("AEGIS trading system stopped")
+        logger.info("=" * 70)
+    return 0
 
 
 if __name__ == "__main__":
