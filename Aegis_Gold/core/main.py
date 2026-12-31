@@ -1179,15 +1179,16 @@ async def process_closed_trade(
 
     deals = await loop.run_in_executor(executor, _fetch_history)
     if not has_complete_trade_history(
-        deals,
-        entry_code=mt5.DEAL_ENTRY_IN,
-        exit_code=mt5.DEAL_ENTRY_OUT,
+        deals, entry_code=mt5.DEAL_ENTRY_IN, exit_code=mt5.DEAL_ENTRY_OUT,
     ):
         logger.error(
             "Closed position %s (position_id=%s) has unavailable/incomplete deal history; "
             "skipping journal, learning, streak, performance, and risk updates.",
             position_ticket, position_id,
-          try:
+        )
+        return False
+
+    try:
         reconciliation = reconcile_position_deals(
             deals, entry_code=mt5.DEAL_ENTRY_IN, exit_code=mt5.DEAL_ENTRY_OUT,
             buy_code=mt5.ORDER_TYPE_BUY, sell_code=mt5.ORDER_TYPE_SELL,
@@ -1219,8 +1220,6 @@ async def process_closed_trade(
         pnl_points = ((exit_price - entry_price) if direction == "BUY"
                       else (entry_price - exit_price)) / info.point
     else:
-        pnl_points = 0.0
-
         pnl_points = 0.0
 
     await loop.run_in_executor(
