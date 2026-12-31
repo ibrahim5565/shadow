@@ -243,11 +243,10 @@ class TestDurableRiskState(unittest.TestCase):
         execute_body = gateway_source[execute_start:execute_end]
         self.assertIn("reserve_order()", execute_body)
         self.assertLess(execute_body.index("reserve_order()"), execute_body.index("mt5.order_send(request)"))
-        self.assertIn("gateway.set_entry_reservation_callback(risk.reserve_daily_order)", main_source)
+        self.assertIn("gateway.set_entry_reservation_callback(_reserve_entry_if_close_state_clear)", main_source)
+        self.assertIn("risk.set_pending_close_state_check(pending_close_store.is_clear_for_entry)", main_source)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
     def test_pending_close_state_blocks_entries_and_unreadable_state_fails_closed(self):
         manager = self.make_tradeable_except_symbol_cooldown(self.make_risk_manager())
@@ -271,3 +270,6 @@ if __name__ == "__main__":
             session="LONDON", symbol="XAUUSD", direction="BUY",
             current_equity=10000.0,
         ))
+
+if __name__ == "__main__":
+    unittest.main()
