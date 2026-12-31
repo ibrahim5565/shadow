@@ -2557,7 +2557,12 @@ async def main_loop():
                         session = queued_cand["session"]
                         ai_approved = queued_cand["ai_approved"]
                         
-                        if risk.can_trade(session, symbol=sym, current_equity=equity):
+                        if risk.can_trade(
+                            session,
+                            symbol=sym,
+                            direction=decision.direction,
+                            current_equity=equity,
+                        ):
                             # Run LLM Trading Analyst Vetting
                             is_reduced_trade = False
                             try:
