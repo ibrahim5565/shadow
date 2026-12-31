@@ -38,6 +38,7 @@ from config import settings as cfg
 from modules.mt5_gateway import MT5Gateway
 from modules.instance_lock import SingleInstanceLock
 from modules.trade_history import has_complete_trade_history
+from modules.pending_close_store import PendingCloseStore
 from modules.closed_candles import copy_closed_rates
 from modules.trade_identifiers import (
     entry_identifiers_from_deals,
@@ -1419,6 +1420,7 @@ async def process_closed_trade(
         slippage=0.0,
         risk_status=risk.get_status_dict()
     )
+    return True
 
 
 # ── Main Async Loop ────────────────────────────────────────────
@@ -1489,7 +1491,52 @@ async def main_loop():
 
     # Index open positions by active position ticket; store the stable position ID separately.
     open_trade_symbols = {}
+    pending_close_store = PendingCloseStore(os.path.join(LOG_DIR, "pending_closes.json"))
+    pending_close_tasks = set()
     _ensure_journal()
+
+    try:
+        restored_pending_closes = pending_close_store.load()
+    except Exception as exc:
+        restored_pending_closes = []
+        logger.critical("[CLOSE RECONCILIATION] Pending-close state is unreadable: %s", exc)
+
+    async def _attempt_pending_close(record):
+        record_id = record["record_id"]
+        try:
+            completed = await process_closed_trade(
+                position_ticket=record["position_ticket"],
+                position_id=record.get("position_id"),
+                symbol=record["symbol"],
+                gateway=gateway, risk=risk, ai_supervisor=ai_supervisor,
+                telegram=telegram, loop=loop, executor=executor,
+            )
+        except Exception:
+            logger.exception("[CLOSE RECONCILIATION] Pending close %s attempt failed.", record_id)
+            completed = False
+        try:
+            if completed:
+                pending_close_store.remove(record_id)
+            else:
+                pending_close_store.defer(record_id)
+        except Exception:
+            logger.exception("[CLOSE RECONCILIATION] Could not update pending close %s.", record_id)
+        finally:
+            pending_close_tasks.discard(record_id)
+
+    def _schedule_pending_close(record):
+        record_id = record["record_id"]
+        if record_id in pending_close_tasks:
+            return
+        try:
+            pending_close_store.defer(record_id)
+        except Exception:
+            logger.exception("[CLOSE RECONCILIATION] Could not persist retry for %s.", record_id)
+            return
+        pending_close_tasks.add(record_id)
+        asyncio.create_task(_attempt_pending_close(record))
+
+    # Restored records retain their retry deadlines and are scheduled by the loop.
 
     async def _refresh_open_position_index(position_snapshot):
         for position in position_snapshot or []:
@@ -1805,24 +1852,31 @@ async def main_loop():
             cur_tickets = {p.ticket for p in positions}
             ladder = load_ladder()
             
+            # Retry durable pending closes after their persisted delay.
+            try:
+                for pending_record in pending_close_store.due():
+                    _schedule_pending_close(pending_record)
+            except Exception:
+                logger.exception("[CLOSE RECONCILIATION] Pending-close state read failed.")
+
             for position_ticket in (previous_positions - cur_tickets):
                 ladder.pop(str(position_ticket), None)
                 position_meta = open_trade_symbols.pop(position_ticket, {})
                 sym_closed = position_meta.get("symbol", "EURUSD")
                 position_id = position_meta.get("position_id")
-                asyncio.create_task(
-                    process_closed_trade(
+                try:
+                    pending_record = pending_close_store.add(
                         position_ticket=position_ticket,
                         position_id=position_id,
                         symbol=sym_closed,
-                        gateway=gateway,
-                        risk=risk,
-                        ai_supervisor=ai_supervisor,
-                        telegram=telegram,
-                        loop=loop,
-                        executor=executor,
                     )
-                )
+                except Exception:
+                    logger.exception(
+                        "[CLOSE RECONCILIATION] Could not durably save closed position ticket=%s; "
+                        "outcome processing was not started.", position_ticket,
+                    )
+                    continue
+                _schedule_pending_close(pending_record)
             
             save_ladder(ladder)
             previous_positions = cur_tickets
