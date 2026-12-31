@@ -18,11 +18,6 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from config import settings as cfg
-
-import urllib3
-# Suppress only the specific SSL warning, not all warnings
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
 logger = logging.getLogger("aegis.telegram")
 
 # Add dedicated Telegram logging (Phase 7: Logging Improvement)
@@ -55,7 +50,7 @@ class TelegramBot:
         self._running: bool = False
         self._poll_thread: threading.Thread | None = None
 
-        # Create a persistent session with retry logic and SSL disabled
+        # Create a persistent session with retry logic and certificate verification enabled
         self._session = requests.Session()
         
         # Retry strategy: retry on timeouts and connection errors
@@ -110,14 +105,12 @@ class TelegramBot:
                 self._session.post(
                     f"{base_url}/deleteWebhook",
                     headers=headers,
-                    verify=False,
                     params={"drop_pending_updates": True},
                     timeout=5
                 )
                 resp = self._session.get(
                     f"{base_url}/getMe",
                     headers=headers,
-                    verify=False,
                     timeout=5
                 )
                 latency = (time.time() - start) * 1000
@@ -373,7 +366,6 @@ class TelegramBot:
                 resp = self._session.get(
                     f"{API_BASE}/getUpdates",
                     headers=headers,
-                    verify=False,
                     params={"offset": self._offset, "timeout": 5},
                     timeout=15
                 )
@@ -401,7 +393,6 @@ class TelegramBot:
                             self._session.post(
                                 f"{API_BASE}/deleteWebhook",
                                 headers=headers,
-                                verify=False,
                                 params={"drop_pending_updates": True},
                                 timeout=5
                             )

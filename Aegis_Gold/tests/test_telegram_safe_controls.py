@@ -1,4 +1,5 @@
 """Telegram controls must report broker-verified close state and stop persistence."""
+import ast
 import sys
 import unittest
 from pathlib import Path
@@ -115,6 +116,23 @@ class TestTelegramSafeControls(unittest.TestCase):
     def test_restart_is_manual_and_does_not_exit_process(self):
         self.bot._cmd_restart([])
         self.assertIn("Automatic restart is disabled", self.messages[-1])
+
+
+    def test_telegram_http_calls_keep_certificate_verification_enabled(self):
+        source_path = PROJECT_ROOT / "modules" / "telegram_bot.py"
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            for keyword in node.keywords:
+                self.assertFalse(
+                    keyword.arg == "verify" and isinstance(keyword.value, ast.Constant)
+                    and keyword.value.value is False,
+                    "Telegram HTTP call must not disable TLS certificate verification",
+                )
+        self.assertNotIn("urllib3.disable_warnings", source)
+        self.assertNotIn("InsecureRequestWarning", source)
 
 
 if __name__ == "__main__":
